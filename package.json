@@ -1,0 +1,44 @@
+{
+  "name": "sofuu-ui",
+  "version": "0.1.0",
+  "description": "Composable GPU UI components and visual effects library for Sofuu applications",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "type": "module",
+  "bin": {
+    "sofuu-ui": "./bin/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js",
+      "default": "./index.js"
+    },
+    "./tokens": {
+      "types": "./tokens/index.d.ts",
+      "import": "./tokens/index.js",
+      "default": "./tokens/index.js"
+    },
+    "./components/*": {
+      "types": "./components/*.d.ts",
+      "import": "./components/*.js",
+      "default": "./components/*.js"
+    },
+    "./effects/*": {
+      "types": "./effects/*.d.ts",
+      "import": "./effects/*.js",
+      "default": "./effects/*.js"
+    }
+  },
+  "keywords": [
+    "sofuu",
+    "ui",
+    "gpu",
+    "components",
+    "effects",
+    "design-system",
+    "shaders"
+  ],
+  "author": "Priyanshu Boruah",
+  "license": "MIT"
+}
