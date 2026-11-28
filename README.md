@@ -60,4 +60,4 @@ Repository: [https://github.com/sofuu-runtime/sofuu-ui](https://github.com/sofuu
 
 ## 📄 License
 
-MIT © haruhito2666
+MIT © haruhito
