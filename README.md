@@ -69,6 +69,22 @@ Each builder validates its props (`E_KIT_PROPS`), clamps non-finite numbers, and
 
 ---
 
+## 🔌 Host Integration
+
+The Sofuu host consumes this repository as a sibling path dependency:
+
+```toml
+[workspace.dependencies]
+sofuu-ui = { path = "sofuu-ui" }
+```
+
+`src/js/` in the host is generated from `bindings/js/` by `make sync-ui-js`;
+`make ui-gates` runs the JS drift gate, the shader gate, and this crate's
+tests (`ui-lib-test`). A fresh host clone needs this repository next to it (or
+`SOFUU_UI_DIR` pointing at a checkout).
+
+---
+
 ## 📄 License
 
 MIT © haruhito
