@@ -3073,6 +3073,39 @@ mod tests {
     }
 
     #[test]
+    fn anchor_lookup_and_state_agree_with_a_tap_by_point() {
+        let mut engine = UiEngine::new(sample_scene(), [960.0, 640.0]);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(1.0 / 120.0, &mut dl);
+
+        let rect = engine
+            .hit_rect("card_1")
+            .expect("interactive surface must have a hit region");
+        assert!(rect.w > 0.0 && rect.h > 0.0);
+        let [x, y] = engine
+            .hit_anchor("card_1")
+            .expect("anchor is the centre of the hit rect");
+        assert!((x - (rect.x + rect.w * 0.5)).abs() < 0.01);
+        assert!((y - (rect.y + rect.h * 0.5)).abs() < 0.01);
+        assert!(engine.hit_rect("missing").is_none());
+
+        // `EmuDriver::tap(id)` is defined as `tap_at(anchor(id))`: the pointer
+        // pair at that centre must resolve to the same interactive node.
+        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let events = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        assert_eq!(events, vec![UIEvent::Click { id: "card_1".into() }]);
+
+        // Assertions and control clients read `state_json`; it must report the
+        // same rect the anchor came from.
+        let state = engine.state_json(true);
+        let node = &state["nodes"]["card_1"]["rect"];
+        assert_eq!(node[0].as_f64().unwrap() as f32, rect.x);
+        assert_eq!(node[1].as_f64().unwrap() as f32, rect.y);
+        assert_eq!(node[2].as_f64().unwrap() as f32, rect.w);
+        assert_eq!(node[3].as_f64().unwrap() as f32, rect.h);
+    }
+
+    #[test]
     fn incremental_patch_updates_text_without_losing_structure() {
         let mut engine = UiEngine::new(sample_scene(), [800.0, 500.0]);
         assert!(engine.apply_patch(ScenePatch::SetText {

@@ -623,7 +623,7 @@ mod tests {
         assert_eq!(clamped.overscroll, 0.0, "desktop does not move past the edge");
         assert_eq!(clamped.offset_y, 0.0);
 
-        let mut apple = drag(ScrollPhysics::RubberBand);
+        let apple = drag(ScrollPhysics::RubberBand);
         assert!(
             (apple.overscroll.abs() - 55.0).abs() < 0.01,
             "rubber band takes 55% of the drag, got {}",
