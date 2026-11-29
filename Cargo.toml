@@ -7,6 +7,14 @@ description = "Pure Rust, GPU-native UI components and visual effects library wi
 authors = ["haruhito <jayantaboruah1256@gmail.com>"]
 repository = "https://github.com/sofuu-runtime/sofuu-ui"
 
+[workspace]
+
+[profile.dev]
+opt-level = 1
+
+[profile.test]
+opt-level = 1
+
 [lib]
 name = "sofuu_ui"
 path = "src/lib.rs"
@@ -14,49 +22,5 @@ path = "src/lib.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }
-
-[features]
-default = ["all-components", "all-effects"]
-
-# Individual feature flags — pick and install only what you need
-all-components = [
-    "component-controls",
-    "component-plot",
-    "component-table",
-    "component-feed",
-    "component-graph",
-    "component-code",
-    "component-stat",
-    "component-list",
-    "component-media",
-    "component-nav",
-]
-
-component-controls = []
-component-plot = []
-component-table = []
-component-feed = []
-component-graph = []
-component-code = []
-component-stat = []
-component-list = []
-component-media = []
-component-nav = []
-
-all-effects = [
-    "effect-aurora",
-    "effect-shimmer",
-    "effect-border-beam",
-    "effect-touch-ripple",
-    "effect-cursor-glow",
-    "effect-pulse-ring",
-    "effect-voice-orb",
-]
-
-effect-aurora = []
-effect-shimmer = []
-effect-border-beam = []
-effect-touch-ripple = []
-effect-cursor-glow = []
-effect-pulse-ring = []
-effect-voice-orb = []
+png = { version = "0.17", default-features = false }
+jpeg-decoder = { version = "0.3", default-features = false }
