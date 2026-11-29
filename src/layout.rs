@@ -200,6 +200,35 @@ impl LayoutMap {
                     .unwrap_or(0.0);
                 ((42.0 + lw).min(inner_avail_w.max(42.0)), 28.0)
             }
+            NodeKind::Checkbox { label, .. } | NodeKind::Radio { label, .. } => {
+                let lw = label
+                    .as_deref()
+                    .filter(|l| !l.is_empty())
+                    .map(|l| atlas.measure(l, 13.0, false).0 + 9.0)
+                    .unwrap_or(0.0);
+                ((20.0 + lw).min(inner_avail_w.max(20.0)), 48.0)
+            }
+            NodeKind::Select {
+                options,
+                placeholder,
+                ..
+            } => {
+                let mut tw = atlas
+                    .measure(
+                        if placeholder.is_empty() {
+                            "Select"
+                        } else {
+                            placeholder
+                        },
+                        12.5,
+                        false,
+                    )
+                    .0;
+                for option in options {
+                    tw = tw.max(atlas.measure(&option.label, 12.5, false).0);
+                }
+                ((tw + 44.0).clamp(120.0, 320.0), 40.0)
+            }
             NodeKind::Input {
                 value,
                 placeholder,
@@ -416,6 +445,16 @@ impl LayoutMap {
                 }
                 (inner_avail_w, total_h)
             }
+            NodeKind::Disclosure { open, header, body } => {
+                let (hw, hh) = self.measure_intrinsic(header, inner_avail_w, atlas);
+                let (bw, bh) = if *open {
+                    self.measure_intrinsic(body, inner_avail_w, atlas)
+                } else {
+                    (0.0, 0.0)
+                };
+                let gap = if *open { 8.0 } else { 0.0 };
+                (hw.max(bw), hh + gap + bh)
+            }
         };
 
         let mut w = match node.width {
@@ -599,6 +638,20 @@ impl LayoutMap {
                     path_hash,
                     atlas,
                 ) + node.padding.vertical();
+            }
+            NodeKind::Disclosure { open, header, body } => {
+                let (_, hh) = self.measure_intrinsic(header, iw, atlas);
+                let h_hash = child_path_hash(path_hash, 0, &header.id);
+                self.place_node(header, ix, iy, iw, hh, h_hash, atlas);
+                let mut total = hh;
+                if *open {
+                    let gap = 8.0;
+                    let (_, bh) = self.measure_intrinsic(body, iw, atlas);
+                    let b_hash = child_path_hash(path_hash, 1, &body.id);
+                    self.place_node(body, ix, iy + hh + gap, iw, bh, b_hash, atlas);
+                    total += gap + bh;
+                }
+                content_h = total + node.padding.vertical();
             }
             NodeKind::Stack {
                 align,
@@ -793,6 +846,9 @@ impl LayoutMap {
             | NodeKind::Segmented { .. }
             | NodeKind::Button { .. }
             | NodeKind::Switch { .. }
+            | NodeKind::Checkbox { .. }
+            | NodeKind::Radio { .. }
+            | NodeKind::Select { .. }
             | NodeKind::Input { .. }
             | NodeKind::Stat(_)
             | NodeKind::Plot(_)
@@ -1092,6 +1148,7 @@ mod tests {
                 gap: 12.0,
                 fold_width: Some(720.0),
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![
                     Node::new("left", NodeKind::Spacer).with_size(SizeSpec::Fill(1.0), SizeSpec::Px(100.0)),

@@ -829,6 +829,10 @@ fn kind_name(kind: &NodeKind) -> &'static str {
         NodeKind::Segmented { .. } => "segmented",
         NodeKind::Button { .. } => "button",
         NodeKind::Switch { .. } => "switch",
+        NodeKind::Checkbox { .. } => "checkbox",
+        NodeKind::Radio { .. } => "radio",
+        NodeKind::Disclosure { .. } => "disclosure",
+        NodeKind::Select { .. } => "select",
         NodeKind::Input { .. } => "input",
         NodeKind::Stat(_) => "stat",
         NodeKind::Plot(_) => "plot",
@@ -857,6 +861,10 @@ fn is_interactive(node: &Node) -> bool {
     match &node.kind {
         NodeKind::Button { .. }
         | NodeKind::Switch { .. }
+        | NodeKind::Checkbox { .. }
+        | NodeKind::Radio { .. }
+        | NodeKind::Select { .. }
+        | NodeKind::Disclosure { .. }
         | NodeKind::Input { .. }
         | NodeKind::Segmented { .. }
         | NodeKind::ThemeToggle { .. }
@@ -1075,6 +1083,7 @@ mod tests {
                 gap,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children,
             },

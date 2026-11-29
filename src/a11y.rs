@@ -159,6 +159,67 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             n.focusable = true;
             n
         }
+        NodeKind::Checkbox {
+            checked,
+            label,
+            disabled,
+            ..
+        } => {
+            let mut n = A11yNode::group(
+                &node.id,
+                "checkbox",
+                label.clone().unwrap_or_default(),
+                rect,
+            );
+            n.value = Some(if *checked { "on" } else { "off" }.into());
+            n.enabled = !*disabled;
+            n.focusable = true;
+            n
+        }
+        NodeKind::Radio {
+            checked,
+            label,
+            disabled,
+            ..
+        } => {
+            let mut n = A11yNode::group(
+                &node.id,
+                "radio",
+                label.clone().unwrap_or_default(),
+                rect,
+            );
+            n.value = Some(if *checked { "on" } else { "off" }.into());
+            n.enabled = !*disabled;
+            n.focusable = true;
+            n
+        }
+        NodeKind::Disclosure { open, header, .. } => {
+            let mut n = A11yNode::group(
+                &node.id,
+                "button",
+                collect_text(header),
+                rect,
+            );
+            n.value = Some(if *open { "expanded" } else { "collapsed" }.into());
+            n.focusable = true;
+            n
+        }
+        NodeKind::Select {
+            options,
+            selected,
+            placeholder,
+            ..
+        } => {
+            let label = options
+                .get(*selected)
+                .map(|o| o.label.clone())
+                .filter(|l| !l.is_empty())
+                .unwrap_or_else(|| placeholder.clone());
+            let mut n = A11yNode::group(&node.id, "combobox", label, rect);
+            n.value = Some(selected.to_string());
+            n.focusable = true;
+            n
+        }
         NodeKind::Input {
             value,
             placeholder,
@@ -356,9 +417,27 @@ fn collect_text_into(node: &Node, out: &mut String) {
             }
         }
         NodeKind::Button { label, .. } => push_part(out, label),
-        NodeKind::Switch { label, .. } => {
+        NodeKind::Switch { label, .. }
+        | NodeKind::Checkbox { label, .. }
+        | NodeKind::Radio { label, .. } => {
             if let Some(l) = label {
                 push_part(out, l);
+            }
+        }
+        NodeKind::Disclosure { header, body, .. } => {
+            collect_text_into(header, out);
+            collect_text_into(body, out);
+        }
+        NodeKind::Select {
+            options,
+            selected,
+            placeholder,
+            ..
+        } => {
+            if let Some(o) = options.get(*selected) {
+                push_part(out, &o.label);
+            } else {
+                push_part(out, placeholder);
             }
         }
         NodeKind::Input { placeholder, .. } => push_part(out, placeholder),
@@ -444,6 +523,7 @@ mod tests {
                     gap: 8.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![
                         Node::new(

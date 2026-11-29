@@ -34,6 +34,10 @@ pub enum UIEvent {
     SegmentedChanged { id: String, index: usize },
     ThemeChanged { id: String, mode: ThemeMode },
     SwitchToggled { id: String, checked: bool },
+    CheckboxToggled { id: String, checked: bool },
+    RadioSelected { id: String, checked: bool },
+    DisclosureToggled { id: String, open: bool },
+    SelectChanged { id: String, index: usize },
     TextChanged { id: String, value: String },
     InputSubmitted { id: String, value: String },
     TableSorted { id: String, col_index: usize, asc: bool },
@@ -56,6 +60,9 @@ pub enum UIEvent {
     Dragged { id: String, dx: f32, dy: f32 },
     /// Copy requested; the host should write `text` to the system clipboard.
     CopyRequested { id: String, text: String },
+    /// Host chrome action (emulator control strip). Never produced by the
+    /// scene compiler; the host injects it so the live pump wakes immediately.
+    EmuAction { action: String },
     WindowClosed,
 }
 
@@ -68,6 +75,11 @@ pub enum HitKind {
     Button { id: String },
     ThemeToggle { id: String },
     Switch { id: String },
+    Checkbox { id: String },
+    Radio { id: String },
+    DisclosureHeader { id: String },
+    SelectTrigger { id: String },
+    SelectOption { id: String, index: usize },
     Input { id: String },
     TableHeader { table_id: String, col_index: usize },
     TableRow { table_id: String, row_id: String },
@@ -501,6 +513,15 @@ impl InteractionState {
                 HitKind::Button { id } => return Some((format!("btn::{id}"), &region.kind)),
                 HitKind::ThemeToggle { id } => return Some((format!("toggle::{id}"), &region.kind)),
                 HitKind::Switch { id } => return Some((format!("switch::{id}"), &region.kind)),
+                HitKind::Checkbox { id } => return Some((format!("check::{id}"), &region.kind)),
+                HitKind::Radio { id } => return Some((format!("radio::{id}"), &region.kind)),
+                HitKind::DisclosureHeader { id } => {
+                    return Some((format!("disc::{id}"), &region.kind))
+                }
+                HitKind::SelectTrigger { id } => return Some((format!("select::{id}"), &region.kind)),
+                HitKind::SelectOption { id, index } => {
+                    return Some((format!("{id}::opt::{index}"), &region.kind))
+                }
                 HitKind::Input { id } => return Some((format!("input::{id}"), &region.kind)),
                 HitKind::TableHeader {
                     table_id,

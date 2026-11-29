@@ -896,6 +896,7 @@ impl AutoComposer {
                 gap: 8.0,
                 fold_width: Some(600.0),
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![
                     label_node,

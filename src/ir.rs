@@ -167,6 +167,14 @@ pub struct TabItem {
     pub child: Node,
 }
 
+/// One option inside a [`NodeKind::Select`] dropdown.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SelectOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
 /// Alignment used by `Stack` / `Overlay` children that are smaller than the stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -658,6 +666,9 @@ impl Node {
                 routes.iter().find_map(|r| r.child.find(id))
             }
             NodeKind::ListView(list) => list.items.iter().find_map(|i| i.child.find(id)),
+            NodeKind::Disclosure { header, body, .. } => {
+                header.find(id).or_else(|| body.find(id))
+            }
             _ => None,
         }
     }
@@ -712,6 +723,14 @@ impl Node {
                     }
                 }
             }
+            NodeKind::Disclosure { header, body, .. } => {
+                if let Some(found) = header.find_mut(id) {
+                    return Some(found);
+                }
+                if let Some(found) = body.find_mut(id) {
+                    return Some(found);
+                }
+            }
             NodeKind::RichText(_)
             | NodeKind::Icon { .. }
             | NodeKind::Image { .. }
@@ -726,6 +745,9 @@ impl Node {
             | NodeKind::Segmented { .. }
             | NodeKind::Button { .. }
             | NodeKind::Switch { .. }
+            | NodeKind::Checkbox { .. }
+            | NodeKind::Radio { .. }
+            | NodeKind::Select { .. }
             | NodeKind::Input { .. }
             | NodeKind::Stat(_)
             | NodeKind::Plot(_)
@@ -749,6 +771,10 @@ pub enum NodeKind {
         /// Optional viewport/parent width threshold under which `Axis::Row` folds into `Axis::Column`.
         fold_width: Option<f32>,
         scrollable: bool,
+        /// When true the container itself is a click target (`HitKind::Pressable`),
+        /// so a `ui.row(..., {onClick})` no longer needs a JS-synthesized wrapper.
+        #[serde(default)]
+        interactive: bool,
         style: Option<BoxStyle>,
         children: Vec<Node>,
     },
@@ -807,6 +833,47 @@ pub enum NodeKind {
         checked: bool,
         #[serde(default)]
         label: Option<String>,
+        #[serde(default)]
+        tone: Tone,
+    },
+    /// Checkbox with a Rust-owned toggle state and optional label.
+    Checkbox {
+        #[serde(default)]
+        checked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default)]
+        tone: Tone,
+        #[serde(default)]
+        disabled: bool,
+    },
+    /// Radio button with a Rust-owned selected state and optional label.
+    Radio {
+        #[serde(default)]
+        checked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default)]
+        tone: Tone,
+        #[serde(default)]
+        disabled: bool,
+    },
+    /// Collapsible section: a clickable header plus a body shown while `open`.
+    Disclosure {
+        #[serde(default)]
+        open: bool,
+        header: Box<Node>,
+        body: Box<Node>,
+    },
+    /// Dropdown select; `selected`/`open` are Rust-owned state.
+    Select {
+        options: Vec<SelectOption>,
+        #[serde(default)]
+        selected: usize,
+        #[serde(default)]
+        open: bool,
+        #[serde(default)]
+        placeholder: String,
         #[serde(default)]
         tone: Tone,
     },
@@ -1197,6 +1264,64 @@ impl Scene {
                     if let NodeKind::Switch { checked: cur, .. } = &mut node.kind {
                         if *cur != checked {
                             *cur = checked;
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            ScenePatch::SetChecked { id, checked } => {
+                if let Some(node) = self.root.find_mut(&id) {
+                    match &mut node.kind {
+                        NodeKind::Checkbox { checked: cur, .. }
+                        | NodeKind::Radio { checked: cur, .. } => {
+                            if *cur != checked {
+                                *cur = checked;
+                                return true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                false
+            }
+            ScenePatch::SetDisclosureOpen { id, open } => {
+                if let Some(node) = self.root.find_mut(&id) {
+                    if let NodeKind::Disclosure { open: cur, .. } = &mut node.kind {
+                        if *cur != open {
+                            *cur = open;
+                            return true;
+                        }
+                    }
+                }
+                false
+            }
+            ScenePatch::SetSelect {
+                id,
+                selected,
+                open,
+            } => {
+                if let Some(node) = self.root.find_mut(&id) {
+                    if let NodeKind::Select {
+                        options,
+                        selected: cur,
+                        open: cur_open,
+                        ..
+                    } = &mut node.kind
+                    {
+                        let next = selected.min(options.len().saturating_sub(1));
+                        let mut changed = false;
+                        if *cur != next {
+                            *cur = next;
+                            changed = true;
+                        }
+                        if let Some(open) = open {
+                            if *cur_open != open {
+                                *cur_open = open;
+                                changed = true;
+                            }
+                        }
+                        if changed {
                             return true;
                         }
                     }
@@ -1728,6 +1853,17 @@ pub enum ScenePatch {
     SetTab { id: String, active: usize },
     SetSegmented { id: String, active: usize },
     SetSwitch { id: String, checked: bool },
+    /// Set a `Checkbox`/`Radio` checked state.
+    SetChecked { id: String, checked: bool },
+    /// Expand/collapse a `Disclosure` section.
+    SetDisclosureOpen { id: String, open: bool },
+    /// Select one `Select` option (and optionally close the menu).
+    SetSelect {
+        id: String,
+        selected: usize,
+        #[serde(default)]
+        open: Option<bool>,
+    },
     SetInput { id: String, value: String },
     /// Move both handles of a `RangeSlider` (clamped and ordered by the engine).
     SetRangeSlider { id: String, low: f32, high: f32 },
@@ -1985,6 +2121,7 @@ mod tests {
                 gap: 8.0,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children,
             },

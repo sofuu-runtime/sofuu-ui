@@ -1357,3 +1357,350 @@ pub fn emit_textarea(
     }
     dl.pop_clip();
 }
+
+// ── Pure-Rust kit controls (Checkbox / Radio / Select) ─────────────────────
+
+fn kit_rect(x: f32, y: f32, w: f32, h: f32) -> ComputedRect {
+    ComputedRect {
+        x,
+        y,
+        w,
+        h,
+        content_h: h,
+        folded: false,
+    }
+}
+
+fn kit_tone_name(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Neutral => "neutral",
+        Tone::Info => "info",
+        Tone::Ok => "ok",
+        Tone::Warn => "warn",
+        Tone::Danger => "danger",
+    }
+}
+
+/// Checkbox with a Rust-owned toggle state and optional label.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_checkbox(
+    id: &str,
+    checked: bool,
+    label: Option<&str>,
+    tone: Tone,
+    disabled: bool,
+    rect: ComputedRect,
+    theme: &Theme,
+    atlas: &GlyphAtlas,
+    icons: &crate::icons::IconAtlas,
+    springs: &mut SpringBank,
+    interaction: &mut InteractionState,
+    dl: &mut DrawList,
+) {
+    if rect.w < 24.0 || rect.h < 20.0 {
+        return;
+    }
+    let hit_key = format!("check::{id}");
+    let hovered = interaction.hovered_key.as_deref() == Some(hit_key.as_str());
+    let on_t = springs.animate(
+        &hit_key,
+        "checked",
+        if checked { 1.0 } else { 0.0 },
+        SpringConfig::SNAPPY,
+    );
+    let hover_t = springs.animate(
+        &hit_key,
+        "hover",
+        if hovered && !disabled { 1.0 } else { 0.0 },
+        SpringConfig::SNAPPY,
+    );
+    interaction.push_hit(rect, HitKind::Checkbox { id: id.to_string() });
+
+    dl.push_clip(ClipRect::new(rect.x, rect.y, rect.w, rect.h));
+
+    let box_d = 20.0_f32.min(rect.h);
+    let bx = rect.x;
+    let by = rect.y + (rect.h - box_d) * 0.5;
+    let name = kit_tone_name(tone);
+    let off = crate::kit::style::tone("neutral", 20);
+    let on = crate::kit::style::deep(name);
+    let fill = lerp_rgba8(off, on, on_t);
+    let border = crate::kit::style::tone(name, if disabled { 90 } else { 180 });
+    let border = lerp_rgba8(border, theme.border_focus, hover_t * 0.25);
+    dl.push_quad(QuadInstance {
+        rect: [bx, by, box_d, box_d],
+        radii: [5.0; 4],
+        color_top: fill,
+        color_bottom: fill,
+        border_color: border,
+        shadow_color: 0,
+        params: [1.5, 0.0, 0.0, if disabled { 0.55 } else { 1.0 }],
+        clip_id: 0,
+        _pad: [0; 3],
+    });
+    if on_t > 0.02 {
+        let icon_rect = kit_rect(bx, by, box_d, box_d);
+        let alpha = (on_t * 255.0).clamp(0.0, 255.0) as u32;
+        crate::components::media::emit_icon(
+            icons,
+            "check",
+            icon_rect,
+            14.0,
+            (alpha << 24) | 0x00FF_FFFF,
+            dl,
+        );
+    }
+
+    if let Some(lbl) = label.filter(|l| !l.is_empty()) {
+        let lx = bx + box_d + 9.0;
+        let lw = (rect.x + rect.w - lx).max(0.0);
+        if lw > 12.0 {
+            let fitted = fit_text(atlas, lbl, 13.0, false, lw);
+            let py = atlas.centered_pen_y(rect.y, rect.h, 13.0);
+            let color = if disabled {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            };
+            atlas.layout_dl(&fitted, lx, py, 13.0, color, false, None, dl);
+        }
+    }
+
+    dl.pop_clip();
+}
+
+/// Radio button with a Rust-owned selected state and optional label.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_radio(
+    id: &str,
+    checked: bool,
+    label: Option<&str>,
+    tone: Tone,
+    disabled: bool,
+    rect: ComputedRect,
+    theme: &Theme,
+    atlas: &GlyphAtlas,
+    springs: &mut SpringBank,
+    interaction: &mut InteractionState,
+    dl: &mut DrawList,
+) {
+    if rect.w < 24.0 || rect.h < 20.0 {
+        return;
+    }
+    let hit_key = format!("radio::{id}");
+    let hovered = interaction.hovered_key.as_deref() == Some(hit_key.as_str());
+    let on_t = springs.animate(
+        &hit_key,
+        "checked",
+        if checked { 1.0 } else { 0.0 },
+        SpringConfig::SNAPPY,
+    );
+    let hover_t = springs.animate(
+        &hit_key,
+        "hover",
+        if hovered && !disabled { 1.0 } else { 0.0 },
+        SpringConfig::SNAPPY,
+    );
+    interaction.push_hit(rect, HitKind::Radio { id: id.to_string() });
+
+    dl.push_clip(ClipRect::new(rect.x, rect.y, rect.w, rect.h));
+
+    let ring_d = 20.0_f32.min(rect.h);
+    let rx = rect.x;
+    let ry = rect.y + (rect.h - ring_d) * 0.5;
+    let name = kit_tone_name(tone);
+    let ring_fill = crate::kit::style::tone("neutral", 16);
+    let border = lerp_rgba8(
+        crate::kit::style::tone(name, if checked { 255 } else { 120 }),
+        theme.border_focus,
+        hover_t * 0.25,
+    );
+    dl.push_quad(QuadInstance {
+        rect: [rx, ry, ring_d, ring_d],
+        radii: [ring_d * 0.5; 4],
+        color_top: ring_fill,
+        color_bottom: ring_fill,
+        border_color: border,
+        shadow_color: 0,
+        params: [1.5, 0.0, 0.0, if disabled { 0.55 } else { 1.0 }],
+        clip_id: 0,
+        _pad: [0; 3],
+    });
+    if on_t > 0.02 {
+        let dot_d = 9.0 * on_t.max(0.0);
+        let dx = rx + (ring_d - dot_d) * 0.5;
+        let dy = ry + (ring_d - dot_d) * 0.5;
+        let dot = crate::kit::style::deep(name);
+        dl.push_quad(QuadInstance {
+            rect: [dx, dy, dot_d, dot_d],
+            radii: [dot_d * 0.5; 4],
+            color_top: dot,
+            color_bottom: dot,
+            border_color: 0,
+            shadow_color: 0,
+            params: [0.0, 0.0, 0.0, 1.0],
+            clip_id: 0,
+            _pad: [0; 3],
+        });
+    }
+
+    if let Some(lbl) = label.filter(|l| !l.is_empty()) {
+        let lx = rx + ring_d + 9.0;
+        let lw = (rect.x + rect.w - lx).max(0.0);
+        if lw > 12.0 {
+            let fitted = fit_text(atlas, lbl, 13.0, false, lw);
+            let py = atlas.centered_pen_y(rect.y, rect.h, 13.0);
+            let color = if disabled {
+                theme.text_muted
+            } else {
+                theme.text_primary
+            };
+            atlas.layout_dl(&fitted, lx, py, 13.0, color, false, None, dl);
+        }
+    }
+
+    dl.pop_clip();
+}
+
+/// Dropdown select with a Rust-owned `open`/`selected` state.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_select(
+    id: &str,
+    options: &[crate::ir::SelectOption],
+    selected: usize,
+    open: bool,
+    placeholder: &str,
+    tone: Tone,
+    rect: ComputedRect,
+    theme: &Theme,
+    atlas: &GlyphAtlas,
+    icons: &crate::icons::IconAtlas,
+    springs: &mut SpringBank,
+    interaction: &mut InteractionState,
+    dl: &mut DrawList,
+) {
+    if rect.w < 40.0 || rect.h < 24.0 {
+        return;
+    }
+    let hit_key = format!("select::{id}");
+    let hovered = interaction.hovered_key.as_deref() == Some(hit_key.as_str());
+    let hover_t = springs.animate(
+        &hit_key,
+        "hover",
+        if hovered { 1.0 } else { 0.0 },
+        SpringConfig::SNAPPY,
+    );
+    interaction.push_hit(rect, HitKind::SelectTrigger { id: id.to_string() });
+
+    dl.push_clip(ClipRect::new(rect.x, rect.y, rect.w, rect.h));
+    let bg = lerp_rgba8(theme.surface_1, theme.surface_2, hover_t * 0.6);
+    let border = if open {
+        theme.border_focus
+    } else {
+        lerp_rgba8(theme.border, theme.border_focus, hover_t * 0.35)
+    };
+    dl.push_quad(QuadInstance {
+        rect: [rect.x, rect.y, rect.w, rect.h],
+        radii: [10.0; 4],
+        color_top: bg,
+        color_bottom: bg,
+        border_color: border,
+        shadow_color: 0,
+        params: [1.0, 0.0, 0.0, 1.0],
+        clip_id: 0,
+        _pad: [0; 3],
+    });
+
+    let label = options
+        .get(selected)
+        .map(|o| o.label.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(placeholder);
+    let label_color = if label.is_empty() {
+        theme.text_muted
+    } else {
+        theme.text_primary
+    };
+    let pad = 10.0;
+    let text_w = (rect.w - pad * 2.0 - 22.0).max(0.0);
+    if text_w > 8.0 {
+        let fitted = fit_text(atlas, label, 12.5, false, text_w);
+        let py = atlas.centered_pen_y(rect.y, rect.h, 12.5);
+        atlas.layout_dl(
+            &fitted,
+            rect.x + pad,
+            py,
+            12.5,
+            label_color,
+            false,
+            None,
+            dl,
+        );
+    }
+    let chev = kit_rect(rect.x + rect.w - 26.0, rect.y, 20.0, rect.h);
+    crate::components::media::emit_icon(
+        icons,
+        if open { "chevron-up" } else { "chevron-down" },
+        chev,
+        16.0,
+        theme.text_muted,
+        dl,
+    );
+    dl.pop_clip();
+
+    if !open || options.is_empty() {
+        return;
+    }
+
+    // Overlay menu: painted after the trigger so it wins hit-testing.
+    let row_h = 44.0;
+    let menu_h = options.len() as f32 * row_h + 8.0;
+    let menu_y = rect.y + rect.h + 4.0;
+    let menu = kit_rect(rect.x, menu_y, rect.w.max(220.0), menu_h);
+    dl.push_quad(QuadInstance {
+        rect: [menu.x, menu.y, menu.w, menu.h],
+        radii: [10.0; 4],
+        color_top: theme.surface_1,
+        color_bottom: theme.surface_1,
+        border_color: theme.border,
+        shadow_color: theme.shadow,
+        params: [1.0, 18.0, 6.0, 1.0],
+        clip_id: 0,
+        _pad: [0; 3],
+    });
+    for (i, opt) in options.iter().enumerate() {
+        let ry = menu.y + 4.0 + i as f32 * row_h;
+        let row = kit_rect(menu.x + 4.0, ry, menu.w - 8.0, row_h);
+        interaction.push_hit(row, HitKind::SelectOption { id: id.to_string(), index: i });
+        if i == selected {
+            let hi = crate::kit::style::tone(kit_tone_name(tone), 30);
+            dl.push_quad(QuadInstance {
+                rect: [row.x, row.y, row.w, row.h],
+                radii: [8.0; 4],
+                color_top: hi,
+                color_bottom: hi,
+                border_color: 0,
+                shadow_color: 0,
+                params: [0.0, 0.0, 0.0, 1.0],
+                clip_id: 0,
+                _pad: [0; 3],
+            });
+        }
+        let fitted = fit_text(atlas, &opt.label, 12.5, false, (row.w - 20.0).max(0.0));
+        let py = atlas.centered_pen_y(row.y, row.h, 12.5);
+        atlas.layout_dl(
+            &fitted,
+            row.x + 10.0,
+            py,
+            12.5,
+            if i == selected {
+                crate::kit::style::ink(kit_tone_name(tone), theme.mode == ThemeMode::Dark)
+            } else {
+                theme.text_primary
+            },
+            false,
+            None,
+            dl,
+        );
+    }
+}

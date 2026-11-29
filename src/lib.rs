@@ -15,6 +15,7 @@ pub mod hit_test;
 pub mod icons;
 pub mod images;
 pub mod ir;
+pub mod kit;
 pub mod layout;
 pub mod shaders;
 pub mod spring;
@@ -57,6 +58,7 @@ pub use images::{
     ImageError, ImageFit, ImageFormat, ImageHandle, ImagePage,
 };
 pub use ir::{Align, Axis, BoxStyle, Insets, Node, NodeKind, Scene, ScenePatch, SizeSpec, TabItem};
+pub use kit::{build as build_kit, KitError, KitEvent, KitHandle, KitOutput};
 pub use layout::{ComputedRect, LayoutMap};
 pub use spring::{SpringBank, SpringConfig, SpringState};
 pub use text::{GlyphAtlas, GlyphMetrics};

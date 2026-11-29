@@ -4,8 +4,9 @@ use crate::components::code::emit_code;
 use std::collections::HashMap;
 
 use crate::components::controls::{
-    emit_button, emit_input, emit_progress, emit_range_slider, emit_segmented, emit_slider,
-    emit_switch, emit_tabs_bar, emit_textarea, emit_theme_toggle, slider_value_at,
+    emit_button, emit_checkbox, emit_input, emit_progress, emit_radio, emit_range_slider,
+    emit_segmented, emit_select, emit_slider, emit_switch, emit_tabs_bar, emit_textarea,
+    emit_theme_toggle, slider_value_at,
 };
 use crate::components::list as vlist;
 use crate::components::media::{emit_icon, emit_image};
@@ -797,6 +798,64 @@ impl UiEngine {
         true
     }
 
+    /// Resolve the current on-screen rectangle for `id`: the first compiled
+    /// hit region that targets it, falling back to the layout rect. E9's
+    /// tap-by-id uses this so a semantic tap enters the real pointer/hit
+    /// pipeline instead of calling a JS handler directly.
+    pub fn hit_rect(&self, id: &str) -> Option<ComputedRect> {
+        self.interaction
+            .hits
+            .iter()
+            .find(|hit| hit_kind_id(&hit.kind) == Some(id))
+            .map(|hit| hit.rect)
+            .or_else(|| self.layout.get(id))
+    }
+
+    /// Centre of [`Self::hit_rect`], in logical app-viewport coordinates.
+    pub fn hit_anchor(&self, id: &str) -> Option<[f32; 2]> {
+        self.hit_rect(id)
+            .map(|r| [r.x + r.w * 0.5, r.y + r.h * 0.5])
+    }
+
+    /// Compact scene/interaction snapshot for the E9 driver and assertions.
+    /// Node kinds stay JSON-shaped so new node variants are included without
+    /// touching this method; computed rects are joined from the live layout.
+    pub fn state_json(&self, settled: bool) -> serde_json::Value {
+        let root = serde_json::to_value(&self.scene.root).unwrap_or(serde_json::Value::Null);
+        let mut nodes = serde_json::Map::new();
+        collect_state_nodes(&root, &self.layout, &mut nodes);
+        let scrolls: serde_json::Map<String, serde_json::Value> = self
+            .interaction
+            .scrolls
+            .iter()
+            .map(|(id, scroll)| {
+                (
+                    id.clone(),
+                    serde_json::json!({
+                        "offset_y": scroll.offset_y,
+                        "max_y": scroll.max_y,
+                        "velocity_y": scroll.velocity_y,
+                    }),
+                )
+            })
+            .collect();
+        serde_json::json!({
+            "title": self.scene.title,
+            "theme": match self.scene.theme {
+                ThemeMode::Dark => "dark",
+                ThemeMode::Light => "light",
+            },
+            "viewport": [self.viewport[0], self.viewport[1]],
+            "now_s": self.now_s,
+            "settled": settled,
+            "focused": self.interaction.focused_key,
+            "pointer": self.interaction.pointer,
+            "pointer_down": self.interaction.pointer_down,
+            "scrolls": scrolls,
+            "nodes": nodes,
+        })
+    }
+
     pub fn handle_input(&mut self, event: InputEvent) -> Vec<UIEvent> {
         let mut out = Vec::new();
         match event {
@@ -1195,6 +1254,88 @@ impl UiEngine {
                                             }
                                         }
                                     }
+                                    HitKind::Checkbox { id } => {
+                                        if let Some(node) = self.scene.root.find_mut(&id) {
+                                            if let NodeKind::Checkbox {
+                                                checked,
+                                                disabled,
+                                                ..
+                                            } = &mut node.kind
+                                            {
+                                                if !*disabled {
+                                                    let next = !*checked;
+                                                    *checked = next;
+                                                    self.dirty = true;
+                                                    out.push(UIEvent::CheckboxToggled {
+                                                        id,
+                                                        checked: next,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HitKind::Radio { id } => {
+                                        if let Some(node) = self.scene.root.find_mut(&id) {
+                                            if let NodeKind::Radio {
+                                                checked,
+                                                disabled,
+                                                ..
+                                            } = &mut node.kind
+                                            {
+                                                if !*disabled && !*checked {
+                                                    *checked = true;
+                                                    self.dirty = true;
+                                                    out.push(UIEvent::RadioSelected {
+                                                        id,
+                                                        checked: true,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
+                                    HitKind::DisclosureHeader { id } => {
+                                        if let Some(node) = self.scene.root.find_mut(&id) {
+                                            if let NodeKind::Disclosure { open, .. } = &mut node.kind
+                                            {
+                                                let next = !*open;
+                                                *open = next;
+                                                self.dirty = true;
+                                                out.push(UIEvent::DisclosureToggled {
+                                                    id,
+                                                    open: next,
+                                                });
+                                            }
+                                        }
+                                    }
+                                    HitKind::SelectTrigger { id } => {
+                                        if let Some(node) = self.scene.root.find_mut(&id) {
+                                            if let NodeKind::Select { open, .. } = &mut node.kind {
+                                                *open = !*open;
+                                                self.dirty = true;
+                                            }
+                                        }
+                                    }
+                                    HitKind::SelectOption { id, index } => {
+                                        if let Some(node) = self.scene.root.find_mut(&id) {
+                                            if let NodeKind::Select {
+                                                options,
+                                                selected,
+                                                open,
+                                                ..
+                                            } = &mut node.kind
+                                            {
+                                                if index < options.len() {
+                                                    *selected = index;
+                                                    *open = false;
+                                                    self.dirty = true;
+                                                    out.push(UIEvent::SelectChanged {
+                                                        id,
+                                                        index,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                    }
                                     HitKind::Input { .. } => {}
                                     HitKind::TableHeader {
                                         table_id,
@@ -1584,12 +1725,21 @@ impl UiEngine {
         match &node.kind {
             NodeKind::Container {
                 scrollable,
+                interactive,
                 style,
                 children,
                 ..
             } => {
                 if let Some(s) = style {
                     self.emit_box(rect, s, 0.0, dl);
+                }
+                if *interactive {
+                    self.interaction.push_hit(
+                        rect,
+                        HitKind::Pressable {
+                            id: node.id.clone(),
+                        },
+                    );
                 }
                 let max_scroll = if *scrollable {
                     (rect.content_h - rect.h).max(0.0)
@@ -1833,6 +1983,86 @@ impl UiEngine {
                     rect,
                     &self.theme,
                     &self.atlas,
+                    &mut self.springs,
+                    &mut self.interaction,
+                    dl,
+                );
+            }
+            NodeKind::Checkbox {
+                checked,
+                label,
+                tone,
+                disabled,
+            } => {
+                emit_checkbox(
+                    &node.id,
+                    *checked,
+                    label.as_deref(),
+                    *tone,
+                    *disabled,
+                    rect,
+                    &self.theme,
+                    &self.atlas,
+                    &self.icons,
+                    &mut self.springs,
+                    &mut self.interaction,
+                    dl,
+                );
+            }
+            NodeKind::Radio {
+                checked,
+                label,
+                tone,
+                disabled,
+            } => {
+                emit_radio(
+                    &node.id,
+                    *checked,
+                    label.as_deref(),
+                    *tone,
+                    *disabled,
+                    rect,
+                    &self.theme,
+                    &self.atlas,
+                    &mut self.springs,
+                    &mut self.interaction,
+                    dl,
+                );
+            }
+            NodeKind::Disclosure { open, header, body } => {
+                let h_hash = child_path_hash(path_hash, 0, &header.id);
+                self.emit_node(header, h_hash, ox, oy, dl);
+                if let Some(h_rect) = self.layout.get_path(h_hash) {
+                    self.interaction.push_hit(
+                        h_rect,
+                        HitKind::DisclosureHeader {
+                            id: node.id.clone(),
+                        },
+                    );
+                }
+                if *open {
+                    let b_hash = child_path_hash(path_hash, 1, &body.id);
+                    self.emit_node(body, b_hash, ox, oy, dl);
+                }
+            }
+            NodeKind::Select {
+                options,
+                selected,
+                open,
+                placeholder,
+                tone,
+            } => {
+                emit_select(
+                    &node.id,
+                    options,
+                    *selected,
+                    *open,
+                    placeholder,
+                    *tone,
+                    rect,
+                    &self.theme,
+                    &self.atlas,
+                    &self.icons,
                     &mut self.springs,
                     &mut self.interaction,
                     dl,
@@ -2338,6 +2568,100 @@ impl UiEngine {
 }
 
 /// Copy user-edited values from `old` onto matching ids in `new`.
+/// Primary node id targeted by a compiled hit region (E9 anchors).
+fn hit_kind_id(kind: &HitKind) -> Option<&str> {
+    match kind {
+        HitKind::Surface { id }
+        | HitKind::Stat { id }
+        | HitKind::Button { id }
+        | HitKind::ThemeToggle { id }
+        | HitKind::Switch { id }
+        | HitKind::Checkbox { id }
+        | HitKind::Radio { id }
+        | HitKind::DisclosureHeader { id }
+        | HitKind::SelectTrigger { id }
+        | HitKind::SelectOption { id, .. }
+        | HitKind::Input { id }
+        | HitKind::PlotArea { id }
+        | HitKind::ScrollContainer { id, .. }
+        | HitKind::Slider { id }
+        | HitKind::RangeSlider { id }
+        | HitKind::InputClear { id }
+        | HitKind::TextArea { id }
+        | HitKind::Pressable { id }
+        | HitKind::Draggable { id }
+        | HitKind::NavEdge { id }
+        | HitKind::OverlayBackdrop { id } => Some(id),
+        HitKind::TabButton { tabs_id, .. } => Some(tabs_id),
+        HitKind::SegmentedItem { seg_id, .. } => Some(seg_id),
+        HitKind::TableHeader { table_id, .. } | HitKind::TableRow { table_id, .. } => {
+            Some(table_id)
+        }
+        HitKind::FeedItem { feed_id, .. } => Some(feed_id),
+        HitKind::GraphNode { graph_id, .. } => Some(graph_id),
+        HitKind::PlotLegendChip { plot_id, .. } => Some(plot_id),
+        HitKind::ListItem { list_id, .. } => Some(list_id),
+    }
+}
+
+/// Walk a serialized scene and collect one compact entry per node id.
+fn collect_state_nodes(
+    value: &serde_json::Value,
+    layout: &LayoutMap,
+    out: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(id) = map.get("id").and_then(serde_json::Value::as_str) {
+                let mut entry = serde_json::Map::new();
+                if let Some(visible) = map.get("visible") {
+                    entry.insert("visible".to_string(), visible.clone());
+                }
+                if let Some(kind) = map.get("kind") {
+                    if let Some(tag) = kind.get("type") {
+                        entry.insert("type".to_string(), tag.clone());
+                    }
+                    // Fields an assertion can read without knowing the node
+                    // variant: text content, editable value, toggle state,
+                    // button label, active tab/segment.
+                    for field in [
+                        "content",
+                        "value",
+                        "checked",
+                        "label",
+                        "active",
+                        "placeholder",
+                        "text",
+                        "selected",
+                        "open",
+                        "disabled",
+                    ] {
+                        if let Some(v) = kind.get(field) {
+                            entry.insert(field.to_string(), v.clone());
+                        }
+                    }
+                }
+                if let Some(rect) = layout.get(id) {
+                    entry.insert(
+                        "rect".to_string(),
+                        serde_json::json!([rect.x, rect.y, rect.w, rect.h]),
+                    );
+                }
+                out.insert(id.to_string(), serde_json::Value::Object(entry));
+            }
+            for child in map.values() {
+                collect_state_nodes(child, layout, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_state_nodes(item, layout, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn preserve_scene_state(old: &Node, new: &mut Node) {
     if let Some(prev) = old.find(&new.id) {
         match (&prev.kind, &mut new.kind) {
@@ -2353,6 +2677,33 @@ fn preserve_scene_state(old: &Node, new: &mut Node) {
                 NodeKind::Switch { checked: oc, .. },
                 NodeKind::Switch { checked: nc, .. },
             ) => *nc = *oc,
+            (
+                NodeKind::Checkbox { checked: oc, .. },
+                NodeKind::Checkbox { checked: nc, .. },
+            )
+            | (
+                NodeKind::Radio { checked: oc, .. },
+                NodeKind::Radio { checked: nc, .. },
+            ) => *nc = *oc,
+            (
+                NodeKind::Disclosure { open: oo, .. },
+                NodeKind::Disclosure { open: no, .. },
+            ) => *no = *oo,
+            (
+                NodeKind::Select {
+                    selected: os,
+                    open: oo,
+                    ..
+                },
+                NodeKind::Select {
+                    selected: ns,
+                    open: no,
+                    ..
+                },
+            ) => {
+                *ns = *os;
+                *no = *oo;
+            }
             (
                 NodeKind::Slider(crate::ir::SliderData { value: ov, .. }),
                 NodeKind::Slider(crate::ir::SliderData { value: nv, .. }),
@@ -2604,6 +2955,7 @@ mod tests {
                     gap: 12.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![
                         Node::new(
@@ -2758,6 +3110,7 @@ mod tests {
                     gap: 8.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![table],
                 },
@@ -2822,6 +3175,7 @@ mod tests {
                     gap: 12.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![
                         Node::new(
@@ -3564,6 +3918,174 @@ mod tests {
     }
 
     #[test]
+    fn kit_stateful_widgets_toggle_in_rust() {
+        use crate::ir::{SelectOption, SizeSpec};
+        use crate::theme::Tone;
+
+        let header = Node::new(
+            "disc_head",
+            NodeKind::Text {
+                content: "More".into(),
+                size: 13.0,
+                color: None,
+                mono: false,
+                wrap: false,
+            },
+        );
+        let body = Node::new(
+            "disc_body",
+            NodeKind::Text {
+                content: "Body".into(),
+                size: 13.0,
+                color: None,
+                mono: false,
+                wrap: false,
+            },
+        );
+        let mut disc = Node::new(
+            "disc",
+            NodeKind::Disclosure {
+                open: false,
+                header: Box::new(header),
+                body: Box::new(body),
+            },
+        );
+        disc.height = SizeSpec::Px(24.0);
+        let mut cb = Node::new(
+            "cb",
+            NodeKind::Checkbox {
+                checked: false,
+                label: Some("Agree".into()),
+                tone: Tone::Neutral,
+                disabled: false,
+            },
+        );
+        cb.height = SizeSpec::Px(48.0);
+        let mut rd = Node::new(
+            "rd",
+            NodeKind::Radio {
+                checked: false,
+                label: Some("One".into()),
+                tone: Tone::Neutral,
+                disabled: false,
+            },
+        );
+        rd.height = SizeSpec::Px(48.0);
+        let mut sel = Node::new(
+            "sel",
+            NodeKind::Select {
+                options: vec![
+                    SelectOption {
+                        label: "A".into(),
+                        value: None,
+                    },
+                    SelectOption {
+                        label: "B".into(),
+                        value: None,
+                    },
+                ],
+                selected: 0,
+                open: false,
+                placeholder: String::new(),
+                tone: Tone::Neutral,
+            },
+        );
+        sel.height = SizeSpec::Px(48.0);
+
+        let root = Node::new(
+            "root",
+            NodeKind::Container {
+                axis: Axis::Column,
+                align: Align::Stretch,
+                gap: 8.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![cb, rd, disc, sel],
+            },
+        );
+        let scene = Scene::new("Kit", ThemeMode::Light, root);
+        let mut engine = UiEngine::new(scene, [420.0, 400.0]);
+        let mut dl = DrawList::new();
+        let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
+
+        let click = |engine: &mut UiEngine, id: &str| {
+            let r = engine.layout.get(id).unwrap();
+            let x = r.x + r.w * 0.5;
+            let y = r.y + r.h * 0.5;
+            let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+            engine.handle_input(InputEvent::PointerUp { x, y, button: 0 })
+        };
+
+        let ev = click(&mut engine, "cb");
+        assert!(matches!(
+            ev.as_slice(),
+            [UIEvent::CheckboxToggled { id, checked: true }] if id == "cb"
+        ));
+        let ev = click(&mut engine, "rd");
+        assert!(matches!(
+            ev.as_slice(),
+            [UIEvent::RadioSelected { id, checked: true }] if id == "rd"
+        ));
+        let ev = click(&mut engine, "disc_head");
+        assert!(matches!(
+            ev.as_slice(),
+            [UIEvent::DisclosureToggled { id, open: true }] if id == "disc"
+        ));
+        let ev = click(&mut engine, "sel");
+        assert!(ev.is_empty(), "opening the select emits no semantic event");
+        let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
+        // The menu overlays below the trigger; pick the second option row.
+        let sel_r = engine.layout.get("sel").unwrap();
+        let ox = sel_r.x + 20.0;
+        let oy = sel_r.y + sel_r.h + 4.0 + 44.0 + 22.0;
+        let _ = engine.handle_input(InputEvent::PointerDown { x: ox, y: oy, button: 0 });
+        let ev = engine.handle_input(InputEvent::PointerUp { x: ox, y: oy, button: 0 });
+        assert!(matches!(
+            ev.as_slice(),
+            [UIEvent::SelectChanged { id, index: 1 }] if id == "sel"
+        ));
+    }
+
+    #[test]
+    fn interactive_container_is_a_click_target() {
+        let mut row = Node::new(
+            "row",
+            NodeKind::Container {
+                axis: Axis::Row,
+                align: Align::Center,
+                gap: 8.0,
+                fold_width: Some(0.0),
+                scrollable: false,
+                interactive: true,
+                style: None,
+                children: vec![Node::new(
+                    "label",
+                    NodeKind::Text {
+                        content: "Tap".into(),
+                        size: 13.0,
+                        color: None,
+                        mono: false,
+                        wrap: false,
+                    },
+                )],
+            },
+        );
+        row.height = SizeSpec::Px(48.0);
+        let scene = Scene::new("Interactive", ThemeMode::Light, row);
+        let mut engine = UiEngine::new(scene, [320.0, 120.0]);
+        let mut dl = DrawList::new();
+        let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
+        let r = engine.layout.get("row").unwrap();
+        let x = r.x + r.w * 0.5;
+        let y = r.y + r.h * 0.5;
+        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let ev = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        assert!(matches!(ev.as_slice(), [UIEvent::Click { id }] if id == "row"));
+    }
+
+    #[test]
     fn preserve_focus_button_keeps_input_focused() {
         use crate::ui;
 
@@ -3616,6 +4138,7 @@ mod tests {
                 gap: 6.0,
                 fold_width: None,
                 scrollable: true,
+                interactive: false,
                 style: None,
                 children: rows,
             },
@@ -3717,6 +4240,7 @@ mod tests {
                     gap: 8.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![
                         Node::new(
@@ -3818,6 +4342,7 @@ mod tests {
                     gap: 0.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![Node::new(
                         "vol",
@@ -4019,6 +4544,7 @@ mod tests {
                     gap: 0.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![Node::new(
                         "note",
@@ -4212,6 +4738,7 @@ mod tests {
                     gap: 16.0,
                     fold_width: None,
                     scrollable: true,
+                    interactive: false,
                     style: None,
                     children,
                 },
@@ -4385,6 +4912,7 @@ mod tests {
                 gap: 8.0,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![field(None)],
             },
@@ -4443,6 +4971,7 @@ mod tests {
                 gap: 10.0,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![
                     cta(
@@ -4535,6 +5064,7 @@ mod tests {
                 gap: 8.0,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![Node::new(
                     "q",
@@ -4611,6 +5141,7 @@ mod tests {
                 gap: 10.0,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![Node::new(
                     "note",
@@ -4713,6 +5244,7 @@ mod tests {
                 gap: 8.0,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![Node::new(
                     "label",
@@ -4755,6 +5287,7 @@ mod tests {
                 gap: 10.0,
                 fold_width: None,
                 scrollable: false,
+                interactive: false,
                 style: None,
                 children: vec![
                     Node::new(
@@ -4849,6 +5382,7 @@ mod tests {
                     gap: 2.0,
                     fold_width: None,
                     scrollable: true,
+                    interactive: false,
                     style: None,
                     children: rows,
                 },
@@ -4862,6 +5396,7 @@ mod tests {
                     gap: 8.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![list],
                 },
@@ -4933,6 +5468,7 @@ mod tests {
                     gap: 0.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![Node::new(
                         "list",
@@ -4996,6 +5532,7 @@ mod tests {
                     gap: 8.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![Node::new(
                         "note",
@@ -5106,6 +5643,7 @@ mod tests {
                     gap: 0.0,
                     fold_width: None,
                     scrollable: false,
+                    interactive: false,
                     style: None,
                     children: vec![Node::new(
                         "pin",

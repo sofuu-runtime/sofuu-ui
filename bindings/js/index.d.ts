@@ -136,6 +136,8 @@ export interface UiContainerKind {
   gap: number;
   fold_width: number | null;
   scrollable: boolean;
+  /** The container itself is a click target (`ui.row(..., {onClick})`). */
+  interactive?: boolean;
   style: UiBoxStyle | null;
   children: UiNode[];
 }
@@ -202,6 +204,38 @@ export interface UiSwitchKind {
   type: 'switch';
   checked: boolean;
   label: string | null;
+  tone: UiTone;
+}
+
+export interface UiCheckboxKind {
+  type: 'checkbox';
+  checked: boolean;
+  label: string | null;
+  tone: UiTone;
+  disabled: boolean;
+}
+
+export interface UiRadioKind {
+  type: 'radio';
+  checked: boolean;
+  label: string | null;
+  tone: UiTone;
+  disabled: boolean;
+}
+
+export interface UiDisclosureKind {
+  type: 'disclosure';
+  open: boolean;
+  header: UiNode;
+  body: UiNode;
+}
+
+export interface UiSelectKind {
+  type: 'select';
+  options: Array<{ label: string; value?: string | null }>;
+  selected: number;
+  open: boolean;
+  placeholder: string;
   tone: UiTone;
 }
 
@@ -460,6 +494,10 @@ export type UiNodeKind =
   | UiSegmentedKind
   | UiButtonKind
   | UiSwitchKind
+  | UiCheckboxKind
+  | UiRadioKind
+  | UiDisclosureKind
+  | UiSelectKind
   | UiInputKind
   | UiStatKind
   | UiPlotKind
@@ -666,6 +704,10 @@ export type UiEvent =
   | { type: 'segmented_changed'; id: string; index: number }
   | { type: 'theme_changed'; id: string; mode: UiThemeMode }
   | { type: 'switch_toggled'; id: string; checked: boolean }
+  | { type: 'checkbox_toggled'; id: string; checked: boolean }
+  | { type: 'radio_selected'; id: string; checked: boolean }
+  | { type: 'disclosure_toggled'; id: string; open: boolean }
+  | { type: 'select_changed'; id: string; index: number }
   | { type: 'text_changed'; id: string; value: string }
   | { type: 'input_submitted'; id: string; value: string }
   | { type: 'table_sorted'; id: string; col_index: number; asc: boolean }
@@ -695,6 +737,9 @@ export type UiScenePatch =
   | { op: 'set_tab'; id: string; active: number }
   | { op: 'set_segmented'; id: string; active: number }
   | { op: 'set_switch'; id: string; checked: boolean }
+  | { op: 'set_checked'; id: string; checked: boolean }
+  | { op: 'set_disclosure_open'; id: string; open: boolean }
+  | { op: 'set_select'; id: string; selected: number; open?: boolean }
   | { op: 'set_input'; id: string; value: string }
   | { op: 'sort_table'; id: string; col_index: number }
   | { op: 'select_table_row'; id: string; row_id: string | null }
