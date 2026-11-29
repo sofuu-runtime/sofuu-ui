@@ -11,22 +11,19 @@ Repository: [https://github.com/sofuu-runtime/sofuu-ui](https://github.com/sofuu
 1. **Pure GPU Rendering with Necessary CPU Compute Only:**
    - **GPU Backends:** All pixels, SDF shapes, glyphs, anti-aliasing, and visual effects execute entirely in native GPU hardware backends (**Metal**, **Vulkan**, **OpenGL ES 3.0**, **Direct3D/Win32**, **Wayland**, **Android EGL**).
    - **Shading Languages:** Written in native **MSL (Metal Shading Language)**, **GLSL / SPIR-V**, and **HLSL**.
-   - **CPU Responsibility:** Limited strictly to necessary non-pixel compute: Scene IR compilation, flexbox layout solving, spring physics, and packing flat `#[repr(C)]` `DrawList` instance buffers.
+   - **CPU Responsibility:** Limited strictly to necessary non-pixel compute: Scene IR compilation, flexbox layout solving, spring physics, hit-testing, accessibility/audit, and packing flat `#[repr(C)]` `DrawList` instance buffers.
 
 2. **100% Pure Rust:**
-   - Every single component, effect choreographer, layout calculator, and emulator pipeline is authored **exclusively in pure Rust**.
+   - Every component, kit widget, effect choreographer, layout calculator, and emulator pipeline is authored **exclusively in pure Rust**.
    - Zero framework overhead, zero virtual DOM, zero WebView.
 
-3. **Install & Pick Only What You Need (Feature Flags):**
-   - Fine-grained Cargo feature flags allow picking only the specific components and effects needed:
-     ```toml
-     [dependencies]
-     sofuu-ui = { version = "0.1", default-features = false, features = ["component-controls", "component-table", "effect-aurora"] }
-     ```
-
-4. **Minimal JS / TS Execution Layer:**
+3. **Minimal JS / TS Execution Layer:**
    - JavaScript and TypeScript exist **strictly as an execution/scripting surface** (`bindings/js/`) for user agent scripts.
+   - `bindings/js/ui_kit.js` is a thin wrapper over the Rust `__sofuu_ui_kit_build` entry point: it forwards props, adopts the returned Scene IR node, and wires callbacks. It contains no layout, token, or composition logic.
    - Core layout, components, and rendering logic are **never** implemented in JavaScript.
+
+4. **Rust-Owned Widget State:**
+   - `Checkbox`, `Radio`, `Disclosure`, and `Select` keep their state in the scene IR (`NodeKind`), and the Rust compiler/hit-tester toggles it and emits typed `UIEvent`s. No JS closure owns component state.
 
 ---
 
@@ -43,9 +40,21 @@ Repository: [https://github.com/sofuu-runtime/sofuu-ui](https://github.com/sofuu
 - `media` — Native images, icons, and sprite atlas renderers
 - `nav` — AppBars, sidebars, tabs, and bottom navigation
 
+## 🧩 Composable App Kit (`src/kit/`)
+
+Tier-2 widgets built entirely in Rust from the primitives above:
+
+- `Card`, `ListTile`, `Badge`, `Chip`, `Avatar`
+- `Dialog`, `Toast`, `Sheet`, `Accordion`
+- `BottomNav`, `Sidebar`, `AppBar`, `AdaptiveShell`
+- `Checkbox`, `Radio`, `Select`, `Slider`, `RangeSlider`, `Progress`, `Spinner`
+- `Skeleton` (shimmer effect attached in Rust)
+
+Each builder validates its props (`E_KIT_PROPS`), clamps non-finite numbers, and returns the child ids that need a JS callback (`handles`).
+
 ---
 
-## ✨ Available GPU Shader Effects (`src/effects/`)
+## ✨ Available GPU Shader Effects (`src/fx.rs` + `shaders/`)
 
 - `aurora` — Multi-spectral organic shimmering light field
 - `shimmer` — Metallic highlight sweep
@@ -55,6 +64,8 @@ Repository: [https://github.com/sofuu-runtime/sofuu-ui](https://github.com/sofuu
 - `pulse_ring` — Sonar beacon pulse for notifications
 - `voice_orb` — Sound-reactive pulsating orb
 - `particles` — GPU particle sparks and ribbons
+- `backdrop_blur` — Half-resolution Kawase frosted glass
+- `text_shimmer` / `text_scramble` / `typewriter` — text choreography
 
 ---
 

@@ -877,6 +877,7 @@ fn is_interactive(node: &Node) -> bool {
         | NodeKind::TextArea(_)
         | NodeKind::ListView(_)
         | NodeKind::Draggable { .. } => true,
+        NodeKind::Container { interactive, .. } => *interactive,
         NodeKind::Pressable { disabled, .. } => !*disabled,
         NodeKind::Overlay { dismissable, .. } => *dismissable,
         NodeKind::Surface { interactive, .. } => *interactive,

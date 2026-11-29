@@ -84,9 +84,26 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
     let rect = rect_of(&node.id, layout);
     let focused = focused_id(interaction) == Some(node.id.as_str());
     let mut a = match &node.kind {
-        NodeKind::Container { children, .. }
-        | NodeKind::Grid { children, .. }
-        | NodeKind::Stack { children, .. } => {
+        NodeKind::Container {
+            children,
+            interactive,
+            ..
+        } => {
+            let mut n = A11yNode::group(
+                &node.id,
+                if *interactive { "button" } else { "group" },
+                if *interactive { collect_text(node) } else { String::new() },
+                rect,
+            );
+            n.focusable = *interactive;
+            n.children = children
+                .iter()
+                .filter(|c| c.visible)
+                .map(|c| build(c, layout, interaction))
+                .collect();
+            n
+        }
+        NodeKind::Grid { children, .. } | NodeKind::Stack { children, .. } => {
             let mut n = A11yNode::group(&node.id, "group", "", rect);
             n.children = children
                 .iter()

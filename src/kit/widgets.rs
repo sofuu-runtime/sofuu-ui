@@ -756,7 +756,9 @@ fn accordion(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
             Insets::ZERO,
             Some(0.0),
         );
-        let head = pressable_node(format!("{id}_head{i}"), head_row, false, 0.0);
+        let mut head = pressable_node(format!("{id}_head{i}"), head_row, false, 0.0);
+        head.min_height = style::TOUCH;
+        head.width = SizeSpec::Fill(1.0);
         let body = body_from_value(it.get("body"), &format!("{id}_body{i}"), 8.0)?.unwrap_or_else(
             || {
                 col_node(
@@ -1323,30 +1325,42 @@ fn adaptive_shell(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
         ab
     };
 
-    let body = if let Some(n) = p.node("body")? {
-        n
-    } else {
-        let children = p.children("body")?;
-        if children.is_empty() {
+    let body = match p.get("body") {
+        Some(Value::Array(_)) => {
+            let children = p.children("body")?;
+            if children.is_empty() {
+                let mut spacer = Node::new(format!("{id}_body"), NodeKind::Spacer);
+                spacer.width = SizeSpec::Fill(1.0);
+                spacer.height = SizeSpec::Fill(1.0);
+                spacer
+            } else {
+                let mut c = col_node(
+                    format!("{id}_body"),
+                    children,
+                    12.0,
+                    Align::Stretch,
+                    None,
+                    SizeSpec::Fill(1.0),
+                    SizeSpec::Fill(1.0),
+                    Insets::ZERO,
+                );
+                if let NodeKind::Container { scrollable, .. } = &mut c.kind {
+                    *scrollable = true;
+                }
+                c
+            }
+        }
+        Some(_) => p.node("body")?.unwrap_or_else(|| {
             let mut spacer = Node::new(format!("{id}_body"), NodeKind::Spacer);
             spacer.width = SizeSpec::Fill(1.0);
             spacer.height = SizeSpec::Fill(1.0);
             spacer
-        } else {
-            let mut c = col_node(
-                format!("{id}_body"),
-                children,
-                12.0,
-                Align::Stretch,
-                None,
-                SizeSpec::Fill(1.0),
-                SizeSpec::Fill(1.0),
-                Insets::ZERO,
-            );
-            if let NodeKind::Container { scrollable, .. } = &mut c.kind {
-                *scrollable = true;
-            }
-            c
+        }),
+        None => {
+            let mut spacer = Node::new(format!("{id}_body"), NodeKind::Spacer);
+            spacer.width = SizeSpec::Fill(1.0);
+            spacer.height = SizeSpec::Fill(1.0);
+            spacer
         }
     };
 
