@@ -168,12 +168,7 @@ fn stack_node(
     n
 }
 
-fn pressable_node(
-    id: impl Into<String>,
-    child: Node,
-    disabled: bool,
-    hit_slop: f32,
-) -> Node {
+fn pressable_node(id: impl Into<String>, child: Node, disabled: bool, hit_slop: f32) -> Node {
     Node::new(
         id,
         NodeKind::Pressable {
@@ -520,10 +515,7 @@ fn avatar(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
         n.height = SizeSpec::Px(size);
         return Ok(KitOutput::new(n));
     }
-    let seed = p
-        .str("name")
-        .or_else(|| p.str("initials"))
-        .unwrap_or("?");
+    let seed = p.str("name").or_else(|| p.str("initials")).unwrap_or("?");
     let initials: String = seed
         .trim()
         .chars()
@@ -642,7 +634,9 @@ fn dialog(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
 fn toast(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let name = p.str("tone").unwrap_or("neutral");
-    let fg = p.color("color").unwrap_or_else(|| style::color(0xffffff, 255));
+    let fg = p
+        .color("color")
+        .unwrap_or_else(|| style::color(0xffffff, 255));
     let bg = p
         .color("bg")
         .unwrap_or_else(|| with_alpha(style::deep(name), 245));
@@ -759,8 +753,8 @@ fn accordion(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
         let mut head = pressable_node(format!("{id}_head{i}"), head_row, false, 0.0);
         head.min_height = style::TOUCH;
         head.width = SizeSpec::Fill(1.0);
-        let body = body_from_value(it.get("body"), &format!("{id}_body{i}"), 8.0)?.unwrap_or_else(
-            || {
+        let body =
+            body_from_value(it.get("body"), &format!("{id}_body{i}"), 8.0)?.unwrap_or_else(|| {
                 col_node(
                     format!("{id}_body{i}"),
                     Vec::new(),
@@ -771,8 +765,7 @@ fn accordion(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
                     SizeSpec::Auto,
                     Insets::ZERO,
                 )
-            },
-        );
+            });
         let mut disc = Node::new(
             item_id.clone(),
             NodeKind::Disclosure {
@@ -866,7 +859,11 @@ fn bottom_nav(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let style = BoxStyle {
         bg: p.color("bg"),
         border: p.color("border"),
-        border_width: if p.color("border").is_some() { 1.0 } else { 0.0 },
+        border_width: if p.color("border").is_some() {
+            1.0
+        } else {
+            0.0
+        },
         radius: p.radius([0.0; 4]),
         shadow_blur: 0.0,
         ..BoxStyle::default()
@@ -967,7 +964,11 @@ fn sidebar(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let style = BoxStyle {
         bg: p.color("bg"),
         border: p.color("border"),
-        border_width: if p.color("border").is_some() { 1.0 } else { 0.0 },
+        border_width: if p.color("border").is_some() {
+            1.0
+        } else {
+            0.0
+        },
         radius: p.radius([0.0; 4]),
         shadow_blur: 0.0,
         ..BoxStyle::default()
@@ -1028,7 +1029,11 @@ fn app_bar(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     let style = BoxStyle {
         bg: p.color("bg"),
         border: p.color("border"),
-        border_width: if p.color("border").is_some() { 1.0 } else { 0.0 },
+        border_width: if p.color("border").is_some() {
+            1.0
+        } else {
+            0.0
+        },
         radius: p.radius([0.0; 4]),
         shadow_blur: p.f32_or("shadowBlur", 0.0),
         ..BoxStyle::default()
@@ -1374,10 +1379,7 @@ fn adaptive_shell(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
 
     let mut handles = Vec::new();
     if p.bool_or("back", false) {
-        handles.push(KitHandle::new(
-            format!("{id}_appbar_back"),
-            KitEvent::Back,
-        ));
+        handles.push(KitHandle::new(format!("{id}_appbar_back"), KitEvent::Back));
     }
 
     if mode == "mobile" {
@@ -1625,22 +1627,49 @@ mod tests {
             ("badge", json!({ "id": "b", "text": "New" })),
             ("chip", json!({ "id": "ch", "text": "All" })),
             ("avatar", json!({ "id": "av", "name": "Ada Lovelace" })),
-            ("dialog", json!({ "id": "d", "title": "Hi", "actions": [{ "label": "OK" }] })),
+            (
+                "dialog",
+                json!({ "id": "d", "title": "Hi", "actions": [{ "label": "OK" }] }),
+            ),
             ("toast", json!({ "id": "t", "text": "Saved" })),
             ("sheet", json!({ "id": "s", "title": "Sheet" })),
-            ("accordion", json!({ "id": "a", "items": [{ "title": "One", "open": true }] })),
-            ("bottom_nav", json!({ "id": "bn", "items": [{ "icon": "home", "label": "Home" }] })),
-            ("sidebar", json!({ "id": "sb", "items": [{ "icon": "home", "label": "Home" }] })),
-            ("app_bar", json!({ "id": "ab", "title": "App", "back": true })),
-            ("checkbox", json!({ "id": "cb", "label": "Agree", "checked": true })),
+            (
+                "accordion",
+                json!({ "id": "a", "items": [{ "title": "One", "open": true }] }),
+            ),
+            (
+                "bottom_nav",
+                json!({ "id": "bn", "items": [{ "icon": "home", "label": "Home" }] }),
+            ),
+            (
+                "sidebar",
+                json!({ "id": "sb", "items": [{ "icon": "home", "label": "Home" }] }),
+            ),
+            (
+                "app_bar",
+                json!({ "id": "ab", "title": "App", "back": true }),
+            ),
+            (
+                "checkbox",
+                json!({ "id": "cb", "label": "Agree", "checked": true }),
+            ),
             ("radio", json!({ "id": "rd", "label": "One" })),
             ("slider", json!({ "id": "sl", "value": 0.5 })),
-            ("range_slider", json!({ "id": "rs", "low": 0.2, "high": 0.8 })),
+            (
+                "range_slider",
+                json!({ "id": "rs", "low": 0.2, "high": 0.8 }),
+            ),
             ("progress", json!({ "id": "pr", "value": 0.4 })),
             ("spinner", json!({ "id": "sp" })),
-            ("select", json!({ "id": "se", "options": [{ "label": "A" }, { "label": "B" }] })),
+            (
+                "select",
+                json!({ "id": "se", "options": [{ "label": "A" }, { "label": "B" }] }),
+            ),
             ("skeleton", json!({ "id": "sk" })),
-            ("adaptive_shell", json!({ "id": "as", "mode": "mobile", "title": "Home" })),
+            (
+                "adaptive_shell",
+                json!({ "id": "as", "mode": "mobile", "title": "Home" }),
+            ),
         ];
         for (widget, props) in cases {
             let out = build_ok(widget, props.clone());
@@ -1664,15 +1693,30 @@ mod tests {
     fn stateful_widgets_expose_change_handles() {
         let cb = build_ok("checkbox", json!({ "id": "cb", "label": "x" }));
         assert_eq!(cb.handles[0].event, KitEvent::Change);
-        let sel = build_ok("select", json!({ "id": "s", "options": [{ "label": "A" }] }));
+        let sel = build_ok(
+            "select",
+            json!({ "id": "s", "options": [{ "label": "A" }] }),
+        );
         assert_eq!(sel.handles[0].event, KitEvent::Select);
     }
 
     #[test]
     fn adaptive_shell_modes_pick_the_expected_scaffold() {
         let mobile = build_ok("adaptive_shell", json!({ "id": "m", "mode": "mobile" }));
-        assert!(matches!(mobile.node.kind, NodeKind::Container { axis: Axis::Column, .. }));
+        assert!(matches!(
+            mobile.node.kind,
+            NodeKind::Container {
+                axis: Axis::Column,
+                ..
+            }
+        ));
         let desktop = build_ok("adaptive_shell", json!({ "id": "d", "mode": "desktop" }));
-        assert!(matches!(desktop.node.kind, NodeKind::Container { axis: Axis::Row, .. }));
+        assert!(matches!(
+            desktop.node.kind,
+            NodeKind::Container {
+                axis: Axis::Row,
+                ..
+            }
+        ));
     }
 }

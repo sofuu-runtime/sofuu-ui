@@ -77,9 +77,7 @@ impl<'a> Props<'a> {
     }
 
     pub fn color(&self, key: &str) -> Option<u32> {
-        self.get(key)
-            .and_then(Value::as_u64)
-            .map(|v| v as u32)
+        self.get(key).and_then(Value::as_u64).map(|v| v as u32)
     }
 
     pub fn node(&self, key: &str) -> KitResult<Option<Node>> {
@@ -136,7 +134,10 @@ impl<'a> Props<'a> {
         match self.get("padding") {
             Some(Value::Number(n)) => Insets::all(finite_or(n.as_f64().unwrap_or(0.0) as f32, 0.0)),
             Some(Value::Object(o)) => Insets {
-                top: finite_or(o.get("top").and_then(Value::as_f64).unwrap_or(0.0) as f32, 0.0),
+                top: finite_or(
+                    o.get("top").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    0.0,
+                ),
                 right: finite_or(
                     o.get("right").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     0.0,
@@ -145,7 +146,10 @@ impl<'a> Props<'a> {
                     o.get("bottom").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                     0.0,
                 ),
-                left: finite_or(o.get("left").and_then(Value::as_f64).unwrap_or(0.0) as f32, 0.0),
+                left: finite_or(
+                    o.get("left").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+                    0.0,
+                ),
             },
             _ => Insets::ZERO,
         }
@@ -221,13 +225,19 @@ impl<'a> Props<'a> {
         if let Some(v) = self.pick("max_height", "maxHeight").and_then(Value::as_f64) {
             hints.max_height = Some(finite_or(v as f32, 0.0).max(0.0));
         }
-        if let Some(v) = self.pick("aspect_ratio", "aspectRatio").and_then(Value::as_f64) {
+        if let Some(v) = self
+            .pick("aspect_ratio", "aspectRatio")
+            .and_then(Value::as_f64)
+        {
             let ratio = finite_or(v as f32, 0.0);
             if ratio > 0.0 {
                 hints.aspect_ratio = Some(ratio);
             }
         }
-        if let Some(v) = self.pick("flex_shrink", "flexShrink").and_then(Value::as_f64) {
+        if let Some(v) = self
+            .pick("flex_shrink", "flexShrink")
+            .and_then(Value::as_f64)
+        {
             hints.flex_shrink = finite_or(v as f32, 1.0).max(0.0);
         }
         if let Some(v) = self.pick("align_self", "alignSelf").and_then(Value::as_str) {

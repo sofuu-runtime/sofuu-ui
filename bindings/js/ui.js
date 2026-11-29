@@ -1977,7 +1977,15 @@
           scene = ui.app(defTitle, { theme: defTheme }).add(target).build();
         }
         var wrapped = emuWrapScene(scene, sendPatch);
-        activeTheme = (wrapped.theme === 'dark') ? 'dark' : 'light';
+        /* An app-driven remount may switch palette (menu > Toggle dark mode,
+         * a settings screen, a stored preference). `replace_scene` preserves
+         * the host theme, so announce the change explicitly first — the same
+         * order the emulator shell uses. */
+        var nextTheme = (wrapped.theme === 'dark') ? 'dark' : 'light';
+        if (nextTheme !== activeTheme) {
+          activeTheme = nextTheme;
+          sendPatch({ op: 'set_theme', mode: nextTheme });
+        }
         sendPatch({
           op: 'replace_scene',
           title: wrapped.title,
