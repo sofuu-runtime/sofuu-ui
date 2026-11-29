@@ -1,7 +1,7 @@
 /* src/js/ui_kit.js — Tier-2 composable app widgets (`sofuu.uiKit`).
  *
  * Thin execution-layer wrapper over the pure-Rust builders in
- * `crates/sofuu-ui/src/kit/`. Every widget's layout, tokens, composition and
+ * `sofuu-ui/src/kit/`. Every widget's layout, tokens, composition and
  * state live in Rust; this file only forwards an object literal, adopts the
  * returned Scene IR node, and wires the call site's callbacks to the child ids
  * the Rust builder reports in `handles`.
@@ -321,7 +321,7 @@
   };
 
   /* Design-token introspection. The authoritative palette lives in
-   * `crates/sofuu-ui/src/kit/style.rs`; this mirror is read-only metadata for
+   * `sofuu-ui/src/kit/style.rs`; this mirror is read-only metadata for
    * user code and never drives layout. */
   kit.tokens = {
     tones: {

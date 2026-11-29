@@ -481,7 +481,7 @@ export interface UiDraggableKind {
   child: UiNode | null;
 }
 
-/** Exact serialized `NodeKind` union (matches `crates/sofuu-ui/src/ir.rs`). */
+/** Exact serialized `NodeKind` union (matches `sofuu-ui/src/ir.rs`). */
 export type UiNodeKind =
   | UiContainerKind
   | UiGridKind
