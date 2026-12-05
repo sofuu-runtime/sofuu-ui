@@ -13,7 +13,26 @@
   var uidSeq = 0;
   var mounted = false;
   var nodeHandlers = Object.create(null);
+  /* `activeTheme` only wins once the app (or the host strip) has chosen a
+   * theme explicitly. Until then `ui.theme()` follows the host, which is
+   * published as `__sofuu_emu_options.theme` before the app file evaluates.
+   * Kit widgets are often built at module scope, so this must be resolved
+   * lazily rather than at script load. */
   var activeTheme = 'light';
+  var themeExplicit = false;
+
+  function hostTheme() {
+    try {
+      var host = globalThis.__sofuu_emu_options;
+      return host && host.theme === 'dark' ? 'dark' : 'light';
+    } catch (e) {
+      return 'light';
+    }
+  }
+
+  function currentTheme() {
+    return themeExplicit ? activeTheme : hostTheme();
+  }
   var themeListeners = [];
 
   function isObj(v) {
@@ -377,6 +396,8 @@
       color: (o.color !== undefined) ? o.color : null,
       mono: !!o.mono,
       wrap: !!o.wrap,
+      weight: (o.weight !== undefined) ? Number(o.weight) : 400,
+      family: (o.family !== undefined) ? String(o.family) : null,
     }, o);
     return put(n, 'set', function (v) {
       n.kind.content = String(v !== undefined && v !== null ? v : '');
@@ -1135,7 +1156,7 @@
   /* Active scene theme (`"light"` / `"dark"`). Component kits use this to
    * pick readable text/icon colors; apps can use it to theme their own
    * custom nodes. */
-  ui.theme = function () { return activeTheme; };
+  ui.theme = function () { return currentTheme(); };
   /* Theme changes made by the emulator strip/control panel. Listeners run
    * synchronously; a mounted app can rebuild its scene in the new palette. */
   ui.onThemeChange = function (fn) {
@@ -1144,6 +1165,7 @@
   };
   function setActiveTheme(mode) {
     activeTheme = (mode === 'dark') ? 'dark' : 'light';
+    themeExplicit = true;
     for (var i = 0; i < themeListeners.length; i++) {
       try { themeListeners[i](activeTheme); } catch (e) { /* one listener must not break the rest */ }
     }
@@ -1154,7 +1176,7 @@
     var o = opts || {};
     var cfg = {
       title: String(title || 'Sofuu'),
-      theme: (o.theme === 'dark') ? 'dark' : 'light',
+      theme: (o.theme === 'dark') ? 'dark' : ((o.theme === 'light') ? 'light' : currentTheme()),
       padding: (o.padding !== undefined) ? Number(o.padding) : 16.0,
       gap: (o.gap !== undefined) ? Number(o.gap) : 12.0,
       hdr: null,
@@ -1162,9 +1184,10 @@
       bodyNodes: [],
     };
     activeTheme = cfg.theme;
+    themeExplicit = true;
     var b = {
-      dark: function () { cfg.theme = 'dark'; activeTheme = 'dark'; return b; },
-      light: function () { cfg.theme = 'light'; activeTheme = 'light'; return b; },
+      dark: function () { cfg.theme = 'dark'; activeTheme = 'dark'; themeExplicit = true; return b; },
+      light: function () { cfg.theme = 'light'; activeTheme = 'light'; themeExplicit = true; return b; },
       header: function (node) { cfg.hdr = unwrapNode(node); return b; },
       stats: function (list) {
         (list || []).forEach(function (n) { cfg.statNodes.push(unwrapNode(n)); });
@@ -1597,6 +1620,8 @@
       color: color,
       mono: !!mono,
       wrap: false,
+      weight: 400,
+      family: null,
     });
   }
 
@@ -1984,6 +2009,7 @@
         var nextTheme = (wrapped.theme === 'dark') ? 'dark' : 'light';
         if (nextTheme !== activeTheme) {
           activeTheme = nextTheme;
+          themeExplicit = true;
           sendPatch({ op: 'set_theme', mode: nextTheme });
         }
         sendPatch({
@@ -1998,6 +2024,7 @@
       patch: function (p) { return sendPatch(p); },
       setTheme: function (mode) {
         activeTheme = (mode === 'dark') ? 'dark' : 'light';
+        themeExplicit = true;
         return sendPatch({ op: 'set_theme', mode: mode });
       },
       setText: function (nodeId, content) {
@@ -2409,6 +2436,14 @@
   fx.textShimmer = function (x, opts) { return fxAttach(x, fxSpec('text_shimmer', opts)); };
 
   fx.shimmer = function (x, opts) { return fxAttach(x, fxSpec('shimmer', opts)); };
+  fx.caretBlink = function (x, opts) { return fxAttach(x, fxSpec('caret_blink', opts)); };
+  fx.float = function (x, opts) { return fxAttach(x, fxSpec('float', opts)); };
+  fx.breathe = function (x, opts) { return fxAttach(x, fxSpec('breathe', opts)); };
+  fx.drawIn = function (x, opts) { return fxAttach(x, fxSpec('draw_in', opts)); };
+  fx.marquee = function (x, opts) { return fxAttach(x, fxSpec('marquee', opts)); };
+  fx.parallax = function (x, opts) { return fxAttach(x, fxSpec('parallax', opts)); };
+  fx.hoverLift = function (x, opts) { return fxAttach(x, fxSpec('hover_lift', opts)); };
+  fx.pressCompress = function (x, opts) { return fxAttach(x, fxSpec('press_compress', opts)); };
   fx.touchRipple = function (x, opts) { return fxAttach(x, fxSpec('touch_ripple', opts)); };
   fx.borderBeam = function (x, opts) { return fxAttach(x, fxSpec('border_beam', opts)); };
   fx.cursorGlow = function (x, opts) { return fxAttach(x, fxSpec('cursor_glow', opts)); };
@@ -2491,7 +2526,8 @@
   fx.motion = {
     fade: fx.fade, slide: fx.slide, scalePop: fx.scalePop, enter: fx.enter,
     stagger: fx.stagger, shake: fx.shake, shared: fx.shared,
-    sharedHero: fx.shared,
+    sharedHero: fx.shared, drawIn: fx.drawIn, hoverLift: fx.hoverLift,
+    pressCompress: fx.pressCompress, parallax: fx.parallax,
   };
   fx.text = {
     numberRoll: fx.numberRoll, typewriter: fx.typewriter,
@@ -2500,6 +2536,8 @@
   fx.surface = {
     shimmer: fx.shimmer, borderBeam: fx.borderBeam, cursorGlow: fx.cursorGlow,
     aurora: fx.aurora, backdropBlur: fx.backdropBlur,
+    caretBlink: fx.caretBlink, float: fx.float, breathe: fx.breathe,
+    marquee: fx.marquee,
   };
   fx.bursts = {
     ripple: fx.touchRipple, pulseRing: fx.pulseRing, confetti: fx.confetti,

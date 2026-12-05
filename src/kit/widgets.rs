@@ -55,6 +55,8 @@ fn text_node(
             color,
             mono: false,
             wrap,
+            weight: 400,
+            family: None,
         },
     );
     n.width = width;
@@ -1584,18 +1586,14 @@ fn adaptive_shell(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
 
 pub fn build(widget: &str, props: &Value, theme: ThemeMode) -> KitResult<KitOutput> {
     let p = Props::new(props);
+    let t = crate::kit::tokens::resolve(theme, crate::kit::compose::density(&p));
     match widget {
+        // ── Shell ──────────────────────────────────────────────────────
         "card" => card(&p, theme),
         "list_tile" => list_tile(&p, theme),
-        "badge" => badge(&p, theme),
         "chip" => chip(&p, theme),
         "avatar" => avatar(&p, theme),
-        "dialog" => dialog(&p, theme),
-        "toast" => toast(&p, theme),
-        "sheet" => sheet(&p, theme),
         "accordion" => accordion(&p, theme),
-        "bottom_nav" => bottom_nav(&p, theme),
-        "sidebar" => sidebar(&p, theme),
         "app_bar" => app_bar(&p, theme),
         "checkbox" => checkbox(&p, theme),
         "radio" => radio(&p, theme),
@@ -1604,8 +1602,96 @@ pub fn build(widget: &str, props: &Value, theme: ThemeMode) -> KitResult<KitOutp
         "progress" => progress(&p, theme),
         "spinner" => spinner(&p, theme),
         "select" => select(&p, theme),
-        "skeleton" => skeleton(&p, theme),
         "adaptive_shell" => adaptive_shell(&p, theme),
+
+        // ── Typography & content ───────────────────────────────────────
+        "heading" => crate::kit::typography::heading(&p, &t),
+        "section" => crate::kit::typography::section(&p, &t),
+        "label" => crate::kit::typography::label(&p, &t),
+        "caption" => crate::kit::typography::caption(&p, &t),
+        "code_text" => crate::kit::typography::code_text(&p, &t),
+        "kbd" => crate::kit::typography::kbd(&p, &t),
+        "blockquote" => crate::kit::typography::blockquote(&p, &t),
+        "callout" => crate::kit::typography::callout(&p, &t),
+
+        // ── Layout ─────────────────────────────────────────────────────
+        "page" => crate::kit::layout::page(&p, &t),
+        "cluster" => crate::kit::layout::cluster(&p, &t),
+        "split_pane" => crate::kit::layout::split_pane(&p, &t),
+        "sticky_header" => crate::kit::layout::sticky_header(&p, &t),
+
+        // ── Data display ───────────────────────────────────────────────
+        "stat_row" => crate::kit::display::stat_row(&p, &t),
+        "delta" => crate::kit::display::delta(&p, &t),
+        "key_value" => crate::kit::display::key_value(&p, &t),
+        "description_list" => crate::kit::display::description_list(&p, &t),
+        "empty_state" => crate::kit::display::empty_state(&p, &t),
+        "error_state" => crate::kit::display::error_state(&p, &t),
+        "loading_state" => crate::kit::display::loading_state(&p, &t),
+        "presence" => crate::kit::display::presence(&p, &t),
+        "meter" => crate::kit::display::meter(&p, &t),
+        "rating" => crate::kit::display::rating(&p, &t),
+        "avatar_group" => crate::kit::display::avatar_group(&p, &t),
+        "timeline" => crate::kit::display::timeline(&p, &t),
+
+        // ── Forms ──────────────────────────────────────────────────────
+        "field" => crate::kit::forms::field(&p, &t),
+        "form_actions" => crate::kit::forms::form_actions(&p, &t),
+        "search_field" => crate::kit::forms::search_field(&p, &t),
+        "number_field" => crate::kit::forms::number_field(&p, &t),
+        "password_field" => crate::kit::forms::password_field(&p, &t),
+        "otp_field" => crate::kit::forms::otp_field(&p, &t),
+        "checkbox_group" => crate::kit::forms::checkbox_group(&p, &t),
+        "radio_group" => crate::kit::forms::radio_group(&p, &t),
+        "switch_row" => crate::kit::forms::switch_row(&p, &t),
+        "slider_row" => crate::kit::forms::slider_row(&p, &t),
+        "validation_summary" => crate::kit::forms::validation_summary(&p, &t),
+        "file_drop" => crate::kit::forms::file_drop(&p, &t),
+
+        // ── Navigation ─────────────────────────────────────────────────
+        "sidebar" => crate::kit::navigation::sidebar(&p, &t),
+        "breadcrumb" => crate::kit::navigation::breadcrumb(&p, &t),
+        "pagination" => crate::kit::navigation::pagination(&p, &t),
+        "steps" => crate::kit::navigation::steps(&p, &t),
+        "toolbar" => crate::kit::navigation::toolbar(&p, &t),
+        "bottom_nav" => crate::kit::navigation::bottom_nav(&p, &t),
+        "menu" => crate::kit::navigation::menu(&p, &t),
+        "tree" => crate::kit::navigation::tree(&p, &t),
+        "footer" => crate::kit::navigation::footer(&p, &t),
+
+        // ── Overlays ───────────────────────────────────────────────────
+        "dialog" => crate::kit::overlays::dialog(&p, &t),
+        "confirm_dialog" => crate::kit::overlays::confirm_dialog(&p, &t),
+        "sheet" => crate::kit::overlays::sheet(&p, &t),
+        "drawer" => crate::kit::overlays::drawer(&p, &t),
+        "popover" => crate::kit::overlays::popover(&p, &t),
+        "tooltip" => crate::kit::overlays::tooltip(&p, &t),
+        "toast" => crate::kit::overlays::toast(&p, &t),
+        "banner" => crate::kit::overlays::banner(&p, &t),
+        "command_palette" => crate::kit::overlays::command_palette(&p, &t),
+        "context_menu" => crate::kit::overlays::context_menu(&p, &t),
+
+        // ── Feedback & status ──────────────────────────────────────────
+        "alert" => crate::kit::feedback::alert(&p, &t),
+        "skeleton" => crate::kit::feedback::skeleton(&p, &t),
+        "badge" => crate::kit::feedback::badge(&p, &t),
+        "status_bar" => crate::kit::feedback::status_bar(&p, &t),
+        "progress_line" => crate::kit::feedback::progress_line(&p, &t),
+        "toast_stack" => crate::kit::feedback::toast_stack(&p, &t),
+        "checklist" => crate::kit::feedback::checklist(&p, &t),
+        "notification_bell" => crate::kit::feedback::notification_bell(&p, &t),
+        "connection_state" => crate::kit::feedback::connection_state(&p, &t),
+
+        // ── Assistant / agent ──────────────────────────────────────────
+        "agent_message" => crate::kit::ai::agent_message(&p, &t),
+        "tool_call" => crate::kit::ai::tool_call(&p, &t),
+        "reasoning" => crate::kit::ai::reasoning(&p, &t),
+        "composer" => crate::kit::ai::composer(&p, &t),
+        "citation" => crate::kit::ai::citation(&p, &t),
+        "diff_block" => crate::kit::ai::diff_block(&p, &t),
+        "agent_status" => crate::kit::ai::agent_status(&p, &t),
+        "artifact" => crate::kit::ai::artifact(&p, &t),
+
         other => Err(KitError::unknown(other)),
     }
 }
@@ -1674,6 +1760,581 @@ mod tests {
         for (widget, props) in cases {
             let out = build_ok(widget, props.clone());
             assert_eq!(out.node.id, props["id"].as_str().unwrap(), "{widget}");
+        }
+    }
+
+    #[test]
+    fn catalog_widgets_build_with_minimal_props() {
+        let names: &[&str] = &[
+            // typography
+            "heading",
+            "section",
+            "label",
+            "caption",
+            "code_text",
+            "kbd",
+            "blockquote",
+            "callout",
+            // layout
+            "page",
+            "cluster",
+            "split_pane",
+            "sticky_header",
+            // display
+            "stat_row",
+            "delta",
+            "key_value",
+            "description_list",
+            "empty_state",
+            "error_state",
+            "loading_state",
+            "presence",
+            "meter",
+            "rating",
+            "avatar_group",
+            "timeline",
+            // forms
+            "field",
+            "form_actions",
+            "search_field",
+            "number_field",
+            "password_field",
+            "otp_field",
+            "checkbox_group",
+            "radio_group",
+            "switch_row",
+            "slider_row",
+            "validation_summary",
+            "file_drop",
+            // navigation
+            "breadcrumb",
+            "pagination",
+            "steps",
+            "toolbar",
+            "menu",
+            "tree",
+            "footer",
+            // overlays
+            "confirm_dialog",
+            "drawer",
+            "popover",
+            "tooltip",
+            "banner",
+            "command_palette",
+            "context_menu",
+            // feedback
+            "alert",
+            "status_bar",
+            "progress_line",
+            "toast_stack",
+            "checklist",
+            "notification_bell",
+            "connection_state",
+            // assistant
+            "agent_message",
+            "tool_call",
+            "reasoning",
+            "composer",
+            "citation",
+            "diff_block",
+            "agent_status",
+            "artifact",
+            // overlapping names now served by the catalog
+            "badge",
+            "dialog",
+            "sheet",
+            "sidebar",
+            "bottom_nav",
+            "skeleton",
+            "toast",
+        ];
+        for name in names {
+            let props = json!({ "id": format!("w_{name}") });
+            let out = build(name, &props, ThemeMode::Light)
+                .unwrap_or_else(|e| panic!("{name} failed: {e:?}"));
+            assert_eq!(out.node.id, format!("w_{name}"), "{name}");
+        }
+    }
+
+    fn collect_ids(node: &Node, out: &mut Vec<String>) {
+        out.push(node.id.clone());
+        match &node.kind {
+            NodeKind::Container { children, .. }
+            | NodeKind::Grid { children, .. }
+            | NodeKind::Stack { children, .. } => {
+                for c in children {
+                    collect_ids(c, out);
+                }
+            }
+            NodeKind::Tabs { items, .. } => {
+                for i in items {
+                    collect_ids(&i.child, out);
+                }
+            }
+            NodeKind::Surface { child, .. }
+            | NodeKind::SafeArea { child, .. }
+            | NodeKind::Overlay { child, .. }
+            | NodeKind::Pressable { child, .. }
+            | NodeKind::Draggable { child, .. } => {
+                if let Some(c) = child {
+                    collect_ids(c, out);
+                }
+            }
+            NodeKind::NavStack { routes, .. } => {
+                for r in routes {
+                    collect_ids(&r.child, out);
+                }
+            }
+            NodeKind::ListView(list) => {
+                for i in &list.items {
+                    collect_ids(&i.child, out);
+                }
+            }
+            NodeKind::Disclosure { header, body, .. } => {
+                collect_ids(header, out);
+                collect_ids(body, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// Ids are the contract with the JS handle binder, so a repeated id inside
+    /// one subtree is always a bug: layout maps and `adopt` both key on them.
+    #[test]
+    fn every_catalog_widget_has_unique_node_ids_with_rich_props() {
+        let names: &[&str] = &[
+            "heading",
+            "section",
+            "label",
+            "caption",
+            "code_text",
+            "kbd",
+            "blockquote",
+            "callout",
+            "page",
+            "cluster",
+            "split_pane",
+            "sticky_header",
+            "stat_row",
+            "delta",
+            "key_value",
+            "description_list",
+            "empty_state",
+            "error_state",
+            "loading_state",
+            "presence",
+            "meter",
+            "rating",
+            "avatar_group",
+            "timeline",
+            "field",
+            "form_actions",
+            "search_field",
+            "number_field",
+            "password_field",
+            "otp_field",
+            "checkbox_group",
+            "radio_group",
+            "switch_row",
+            "slider_row",
+            "validation_summary",
+            "file_drop",
+            "sidebar",
+            "breadcrumb",
+            "pagination",
+            "steps",
+            "toolbar",
+            "bottom_nav",
+            "menu",
+            "tree",
+            "footer",
+            "dialog",
+            "confirm_dialog",
+            "sheet",
+            "drawer",
+            "popover",
+            "tooltip",
+            "toast",
+            "banner",
+            "command_palette",
+            "context_menu",
+            "alert",
+            "skeleton",
+            "badge",
+            "status_bar",
+            "progress_line",
+            "toast_stack",
+            "checklist",
+            "notification_bell",
+            "connection_state",
+            "agent_message",
+            "tool_call",
+            "reasoning",
+            "composer",
+            "citation",
+            "diff_block",
+            "agent_status",
+            "artifact",
+        ];
+        let rich = json!({
+            "id": "w",
+            "title": "Title",
+            "subtitle": "Subtitle",
+            "overline": "Overline",
+            "text": "Body copy",
+            "body": "Body copy",
+            "meta": "12:04 · 412ms",
+            "label": "Label",
+            "value": "Value",
+            "placeholder": "Placeholder",
+            "collapsed": "+2 more",
+            "tool": "read_file",
+            "status": "ok",
+            "duration": "412ms",
+            "args": "path/to/file",
+            "result": "read 4 KB",
+            "role": "agent",
+            "model": "kaze-1",
+            "speaker": "AGENT",
+            "stamp": "09:12",
+            "icon": "check",
+            "tone": "info",
+            "href": "/x",
+            "page": 2,
+            "total": 8,
+            "digits": 4,
+            "required": true,
+            "steps": ["First", "Second"],
+            "items": [
+                { "label": "One", "title": "One", "text": "Body", "meta": "meta",
+                  "icon": "home", "done": true, "tone": "ok", "value": "1" },
+                { "label": "Two", "title": "Two", "text": "Body", "meta": "meta",
+                  "icon": "user", "done": false, "tone": "warn", "value": "2" }
+            ],
+            "actions": [ { "label": "Confirm", "icon": "check", "tone": "neutral" } ],
+            "links": [ { "label": "Docs", "href": "/docs" } ]
+        });
+        for name in names {
+            let props = {
+                let mut p = rich.clone();
+                p["id"] = json!(format!("w_{name}"));
+                if matches!(*name, "alert" | "status_bar" | "banner" | "toast") {
+                    p["action"] = json!("Action");
+                }
+                if *name == "cluster" {
+                    p["items"] = json!(["One", "Two"]);
+                }
+                p
+            };
+            let out = build(name, &props, ThemeMode::Dark)
+                .unwrap_or_else(|e| panic!("{name} failed: {e:?}"));
+            let mut ids = Vec::new();
+            collect_ids(&out.node, &mut ids);
+            let mut seen = std::collections::HashSet::new();
+            for id in &ids {
+                assert!(seen.insert(id.clone()), "{name}: duplicate node id `{id}`");
+            }
+        }
+    }
+
+    #[test]
+    fn catalog_handles_target_real_child_ids() {
+        let cases: &[(&str, Value)] = &[
+            ("pagination", json!({ "id": "p", "page": 2, "total": 8 })),
+            (
+                "sidebar",
+                json!({ "id": "sb", "items": [{ "label": "Home" }] }),
+            ),
+            ("checklist", json!({ "id": "cl", "items": ["One"] })),
+            ("otp_field", json!({ "id": "otp", "digits": 4 })),
+            (
+                "toolbar",
+                json!({ "id": "tb", "items": [{ "icon": "bold" }] }),
+            ),
+            ("toast", json!({ "id": "t", "text": "Saved" })),
+        ];
+        for (widget, props) in cases {
+            let out = build(widget, props, ThemeMode::Dark).expect("builds");
+            assert!(!out.handles.is_empty(), "{widget} exposes handles");
+            for h in &out.handles {
+                assert!(
+                    out.node.find(&h.id).is_some(),
+                    "{widget}: handle {} is not in the tree",
+                    h.id
+                );
+            }
+        }
+    }
+
+    fn hit_target(kind: &NodeKind) -> bool {
+        matches!(
+            kind,
+            NodeKind::Button { .. }
+                | NodeKind::Pressable { .. }
+                | NodeKind::Switch { .. }
+                | NodeKind::Checkbox { .. }
+                | NodeKind::Radio { .. }
+                | NodeKind::Slider(_)
+                | NodeKind::RangeSlider(_)
+                | NodeKind::Select { .. }
+                | NodeKind::Input { .. }
+                | NodeKind::TextArea(_)
+                | NodeKind::ListView(_)
+                | NodeKind::Table(_)
+                | NodeKind::Tabs { .. }
+                | NodeKind::Segmented { .. }
+                | NodeKind::Disclosure { .. }
+                | NodeKind::Container {
+                    interactive: true,
+                    ..
+                }
+        )
+    }
+
+    #[test]
+    fn catalog_handles_land_on_hit_targets() {
+        let names: &[&str] = &[
+            "heading",
+            "section",
+            "label",
+            "caption",
+            "code_text",
+            "kbd",
+            "blockquote",
+            "callout",
+            "page",
+            "cluster",
+            "split_pane",
+            "sticky_header",
+            "stat_row",
+            "delta",
+            "key_value",
+            "description_list",
+            "empty_state",
+            "error_state",
+            "loading_state",
+            "presence",
+            "meter",
+            "rating",
+            "avatar_group",
+            "timeline",
+            "field",
+            "form_actions",
+            "search_field",
+            "number_field",
+            "password_field",
+            "otp_field",
+            "checkbox_group",
+            "radio_group",
+            "switch_row",
+            "slider_row",
+            "validation_summary",
+            "file_drop",
+            "sidebar",
+            "breadcrumb",
+            "pagination",
+            "steps",
+            "toolbar",
+            "bottom_nav",
+            "menu",
+            "tree",
+            "footer",
+            "dialog",
+            "confirm_dialog",
+            "sheet",
+            "drawer",
+            "popover",
+            "tooltip",
+            "toast",
+            "banner",
+            "command_palette",
+            "context_menu",
+            "alert",
+            "skeleton",
+            "badge",
+            "status_bar",
+            "progress_line",
+            "toast_stack",
+            "checklist",
+            "notification_bell",
+            "connection_state",
+            "agent_message",
+            "tool_call",
+            "reasoning",
+            "composer",
+            "citation",
+            "diff_block",
+            "agent_status",
+            "artifact",
+        ];
+        let base = json!({
+            "id": "w",
+            "title": "Title", "subtitle": "Subtitle", "text": "Body", "body": "Body",
+            "label": "Label", "value": "Value", "meta": "12:04",
+            "page": 2, "total": 8, "digits": 4,
+            "items": [
+                { "label": "One", "title": "One", "icon": "home", "done": true },
+                { "label": "Two", "title": "Two", "icon": "user", "done": false }
+            ],
+            "actions": [{ "label": "OK" }],
+            "steps": ["First", "Second"],
+            "links": [{ "label": "Docs" }]
+        });
+        let mut bad = Vec::new();
+        for name in names {
+            let mut props = base.clone();
+            props["id"] = json!(format!("w_{name}"));
+            if matches!(*name, "alert" | "status_bar" | "banner" | "toast") {
+                props["action"] = json!("Action");
+            }
+            if *name == "cluster" {
+                props["items"] = json!(["One", "Two"]);
+            }
+            let out = build(name, &props, ThemeMode::Dark)
+                .unwrap_or_else(|e| panic!("{name} failed: {e:?}"));
+            for h in &out.handles {
+                match out.node.find(&h.id) {
+                    None => bad.push(format!("{name}: handle {} missing", h.id)),
+                    Some(node) if !hit_target(&node.kind) => bad.push(format!(
+                        "{name}: handle {} ({:?}) is {:?}",
+                        h.id, h.event, node.kind
+                    )),
+                    Some(_) => {}
+                }
+            }
+        }
+        assert!(
+            bad.is_empty(),
+            "handles not on hit targets:\n{}",
+            bad.join("\n")
+        );
+    }
+
+    /// Components that emit at least one `KitHandle`. The rest are purely
+    /// declarative (typography, data display, states): they take no callback
+    /// props, so the JS layer must not invent handlers for them. Pinning the
+    /// list here means losing a callback — the dead-handle bug class — is a
+    /// test failure rather than a silently dead control.
+    const WIRED: &[&str] = &[
+        "agent_message",
+        "alert",
+        "artifact",
+        "banner",
+        "bottom_nav",
+        "breadcrumb",
+        "checkbox_group",
+        "checklist",
+        "citation",
+        "command_palette",
+        "composer",
+        "confirm_dialog",
+        "context_menu",
+        "dialog",
+        "drawer",
+        "empty_state",
+        "error_state",
+        "field",
+        "file_drop",
+        "footer",
+        "form_actions",
+        "menu",
+        "notification_bell",
+        "number_field",
+        "otp_field",
+        "pagination",
+        "password_field",
+        "radio_group",
+        "search_field",
+        "sheet",
+        "sidebar",
+        "slider_row",
+        "status_bar",
+        "switch_row",
+        "toast",
+        "toast_stack",
+        "toolbar",
+        "tree",
+    ];
+
+    #[test]
+    fn catalog_callback_coverage_matches_the_documented_split() {
+        let props_for = |name: &str| {
+            let mut props = json!({
+                "id": "w",
+                "title": "Title", "subtitle": "Subtitle", "text": "Body", "body": "Body",
+                "label": "Label", "value": "Value", "meta": "12:04",
+                "page": 2, "total": 8, "digits": 4,
+                "items": [
+                    { "label": "One", "title": "One", "icon": "home", "done": true },
+                    { "label": "Two", "title": "Two", "icon": "user", "done": false }
+                ],
+                "actions": [{ "label": "OK" }],
+                "steps": ["First", "Second"],
+                "links": [{ "label": "Docs" }]
+            });
+            props["id"] = json!(format!("w_{name}"));
+            if matches!(name, "alert" | "status_bar" | "banner" | "toast") {
+                props["action"] = json!("Action");
+            }
+            if name == "cluster" {
+                props["items"] = json!(["One", "Two"]);
+            }
+            props
+        };
+
+        let mut wired: Vec<&str> = Vec::new();
+        for meta in crate::kit::registry::COMPONENTS {
+            let out = build(meta.name, &props_for(meta.name), ThemeMode::Dark)
+                .unwrap_or_else(|e| panic!("{} failed: {e:?}", meta.name));
+            if !out.handles.is_empty() {
+                wired.push(meta.name);
+            }
+        }
+        wired.sort_unstable();
+
+        let mut expected = WIRED.to_vec();
+        expected.sort_unstable();
+        assert_eq!(
+            wired, expected,
+            "\nwired set drifted from the documented split\n  wired: {wired:?}"
+        );
+
+        // Every wired name must exist in the registry, so the list cannot rot
+        // into a stale string.
+        for name in WIRED {
+            assert!(
+                crate::kit::registry::component(name).is_some(),
+                "WIRED lists unknown component `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_message_children_stay_inside_their_body_at_phone_width() {
+        let props = json!({
+            "id": "agent",
+            "role": "agent",
+            "model": "kaze-1",
+            "title": "I reconciled the invoice against the usage ledger.",
+            "text": "Two seat overages billed at the annual rate. The credit note is ready for review.",
+            "meta": "09:14 · 812 tok · 1.8s",
+            "density": "comfortable",
+            "actions": [{ "label": "Review note", "icon": "file-text" }]
+        });
+        let out = build("agent_message", &props, ThemeMode::Light).expect("builds");
+        let root = crate::kit::compose::col("root", vec![out.node], 0.0, Align::Stretch);
+        let atlas = crate::text::GlyphAtlas::builtin();
+        let mut map = crate::layout::LayoutMap::default();
+        map.solve(&root, [353.0, 2000.0], &atlas);
+        let body = map.get("agent__body").expect("body column").clone();
+        for child in ["agent__t", "agent__b", "agent__acts", "agent__m"] {
+            let r = map.get(child).unwrap_or_else(|| panic!("{child} missing"));
+            assert!(
+                r.y + r.h <= body.y + body.h + 0.5,
+                "{child} escapes body: child {:?} body {:?}",
+                (r.x, r.y, r.w, r.h),
+                (body.x, body.y, body.w, body.h)
+            );
         }
     }
 

@@ -92,7 +92,11 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             let mut n = A11yNode::group(
                 &node.id,
                 if *interactive { "button" } else { "group" },
-                if *interactive { collect_text(node) } else { String::new() },
+                if *interactive {
+                    collect_text(node)
+                } else {
+                    String::new()
+                },
                 rect,
             );
             n.focusable = *interactive;
@@ -140,7 +144,10 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
         NodeKind::RichText(data) => A11yNode::group(
             &node.id,
             "text",
-            data.spans.iter().map(|s| s.text.as_str()).collect::<String>(),
+            data.spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<String>(),
             rect,
         ),
         NodeKind::CodeText(data) => A11yNode::group(&node.id, "text", data.content.clone(), rect),
@@ -163,15 +170,9 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             n.focusable = true;
             n
         }
-        NodeKind::Switch {
-            checked, label, ..
-        } => {
-            let mut n = A11yNode::group(
-                &node.id,
-                "switch",
-                label.clone().unwrap_or_default(),
-                rect,
-            );
+        NodeKind::Switch { checked, label, .. } => {
+            let mut n =
+                A11yNode::group(&node.id, "switch", label.clone().unwrap_or_default(), rect);
             n.value = Some(if *checked { "on" } else { "off" }.into());
             n.focusable = true;
             n
@@ -199,24 +200,14 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             disabled,
             ..
         } => {
-            let mut n = A11yNode::group(
-                &node.id,
-                "radio",
-                label.clone().unwrap_or_default(),
-                rect,
-            );
+            let mut n = A11yNode::group(&node.id, "radio", label.clone().unwrap_or_default(), rect);
             n.value = Some(if *checked { "on" } else { "off" }.into());
             n.enabled = !*disabled;
             n.focusable = true;
             n
         }
         NodeKind::Disclosure { open, header, .. } => {
-            let mut n = A11yNode::group(
-                &node.id,
-                "button",
-                collect_text(header),
-                rect,
-            );
+            let mut n = A11yNode::group(&node.id, "button", collect_text(header), rect);
             n.value = Some(if *open { "expanded" } else { "collapsed" }.into());
             n.focusable = true;
             n
@@ -332,7 +323,11 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             n
         }
         NodeKind::Image { src, alt, .. } => {
-            let label = if alt.is_empty() { src.clone() } else { alt.clone() };
+            let label = if alt.is_empty() {
+                src.clone()
+            } else {
+                alt.clone()
+            };
             A11yNode::group(&node.id, "image", label, rect)
         }
         NodeKind::SafeArea { child, .. } => {
@@ -607,7 +602,10 @@ mod tests {
         assert_eq!(tree.children.len(), 4);
 
         let save = &tree.children[0];
-        assert_eq!((save.role.as_str(), save.label.as_str()), ("button", "Save"));
+        assert_eq!(
+            (save.role.as_str(), save.label.as_str()),
+            ("button", "Save")
+        );
         assert!(save.focusable);
         assert!(save.rect[2] > 0.0);
 

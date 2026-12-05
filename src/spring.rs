@@ -185,7 +185,8 @@ impl SpringBank {
     /// Remove springs that were not touched in the last frame (keeps memory tight across patches).
     pub fn prune_unvisited(&mut self) {
         let epoch = self.epoch;
-        self.springs.retain(|_, (_, _, last_epoch)| *last_epoch == epoch);
+        self.springs
+            .retain(|_, (_, _, last_epoch)| *last_epoch == epoch);
     }
 
     pub fn has_active(&self) -> bool {

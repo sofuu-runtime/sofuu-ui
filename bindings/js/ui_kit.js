@@ -20,6 +20,8 @@
 
   var kit = {};
   kit._loaded = true;
+  /** Global density for every later widget: 'compact' | 'default' | 'comfortable'. */
+  kit.density = null;
 
   function unwrap(x) {
     if (!x) return null;
@@ -38,6 +40,9 @@
   }
 
   function build(widget, props) {
+    if (kit.density && props && props.density === undefined) {
+      props = merge(props, { density: kit.density });
+    }
     var fn = g.__sofuu_ui_kit_build;
     if (typeof fn !== 'function') {
       var missing = new Error(
@@ -62,15 +67,91 @@
     return u.adopt(out.node, handlers || {});
   }
 
-  function bodyOf(body) {
-    if (Array.isArray(body)) return body.map(unwrap).filter(Boolean);
-    return unwrap(body);
+  /* Bind the pure-Rust-reported child ids to a flat callback spec:
+   *   { click, select, change, dismiss } — each `(index, ev)`.
+   * This is the only place the JS layer learns internal child ids; nothing
+   * here composes or lays out a widget. */
+  function adoptNamed(widget, props, spec) {
+    var out = build(widget, props);
+    var handlers = {};
+    (out.handles || []).forEach(function (h) {
+      var fn = spec && spec[h.event];
+      if (typeof fn !== 'function') return;
+      var key = h.event === 'select' ? 'onSelect'
+        : h.event === 'change' ? 'onChange' : 'onClick';
+      var hh = {};
+      hh[key] = function (ev) { fn(h.index, ev); };
+      /* Pressable rows report a plain `click`; there is no engine event for
+       * "this sidebar row was selected". Route the click through the handle's
+       * semantic callback so one code path serves both event families. */
+      if (key !== 'onClick') hh.onClick = function (ev) { fn(h.index, ev); };
+      handlers[h.id] = hh;
+    });
+    return u.adopt(out.node, handlers);
+  }
+
+  /* Item-level handlers live under whichever list the widget takes
+   * (`actions`, `items`, `links`). Resolve the function first so a handler
+   * that returns undefined does not fall through to the widget-level
+   * `onClick` and fire twice. */
+  function itemClick(o, i) {
+    var lists = [o.actions, o.items, o.links];
+    for (var n = 0; n < lists.length; n++) {
+      var item = lists[n] && i !== undefined ? lists[n][i] : null;
+      if (item && typeof item.onClick === 'function') return item.onClick;
+    }
+    return null;
+  }
+
+  function actionSpec(o) {
+    return {
+      click: function (i, ev) {
+        var fn = itemClick(o, i);
+        if (fn) return fn(ev);
+        if (typeof o.onClick === 'function') return o.onClick(i, ev);
+      },
+      select: function (i, ev) { if (o.onSelect) o.onSelect(i, ev); },
+      change: function (i, ev) { if (o.onChange) o.onChange(i, ev); },
+      dismiss: function (_i, ev) { if (o.onDismiss) o.onDismiss(ev); },
+    };
   }
 
   function actionsOf(actions) {
     return (actions || []).map(function (a) {
-      return { label: a.label, tone: a.tone, width: a.width };
+      return {
+        label: a.label, tone: a.tone, width: a.width, icon: a.icon,
+        onClick: a.onClick,
+      };
     });
+  }
+
+  /* Uniform catalog constructor: `(id, bodyOrProps, opts)`.
+   * A string/array second argument becomes the component's body; an object
+   * is merged as props. Callbacks ride the generic `actionSpec`. */
+  function make(widget, bodyKey) {
+    return function (id, value, opts) {
+      var o = opts || {};
+      var p = merge({ id: id }, o);
+      if (value !== undefined && value !== null) {
+        if (typeof value === 'string' || Array.isArray(value)) {
+          p[bodyKey || 'body'] = bodyOf(value);
+        } else if (typeof value === 'object') {
+          p = merge(p, value);
+          /* `kit.Field(id, { label, onChange })` passes its options in the
+           * second slot because the widget has no positional body. Treat that
+           * object as callbacks too, or every handler on a no-body widget is
+           * silently dropped. */
+          if (!opts) o = value;
+        }
+      }
+      if (o.actions) p.actions = actionsOf(o.actions);
+      return adoptNamed(widget, p, actionSpec(o));
+    };
+  }
+
+  function bodyOf(body) {
+    if (Array.isArray(body)) return body.map(unwrap).filter(Boolean);
+    return unwrap(body);
   }
 
   /* ── Card ──────────────────────────────────────────────────────── */
@@ -120,12 +201,9 @@
     var p = merge({ id: id }, o);
     p.body = bodyOf(o.body);
     p.actions = actionsOf(o.actions);
-    var handlers = {};
-    handlers[id] = { onClick: o.onDismiss };
-    (o.actions || []).forEach(function (a, i) {
-      handlers[id + '_act' + i] = { onClick: a.onClick };
-    });
-    return adopt('dialog', p, handlers);
+    return adoptNamed('dialog', p, merge(actionSpec(o), {
+      dismiss: function (_i, ev) { if (o.onDismiss) o.onDismiss(ev); },
+    }));
   };
 
   /* ── Toast ─────────────────────────────────────────────────────── */
@@ -133,7 +211,7 @@
     var o = opts || {};
     var p = merge({ id: id }, o);
     p.text = String(text === undefined || text === null ? '' : text);
-    var n = adopt('toast', p, {});
+    var n = adoptNamed('toast', p, actionSpec(o));
     if (o.duration !== undefined && typeof setTimeout === 'function' && n.toNode().visible) {
       setTimeout(function () { n.setVisible(false); }, Math.max(0, Number(o.duration)));
     }
@@ -145,9 +223,7 @@
     var o = opts || {};
     var p = merge({ id: id }, o);
     p.body = bodyOf(body);
-    var handlers = {};
-    handlers[id] = { onClick: o.onDismiss };
-    return adopt('sheet', p, handlers);
+    return adoptNamed('sheet', p, actionSpec(o));
   };
 
   /* ── Accordion ─────────────────────────────────────────────────── */
@@ -175,15 +251,9 @@
     p.items = (items || []).map(function (it) {
       return { icon: it.icon, label: it.label };
     });
-    var handlers = {};
-    (items || []).forEach(function (it, i) {
-      handlers[id + '_tab' + i] = {
-        onClick: function (ev) {
-          if (o.onChange) o.onChange(i, it, ev);
-        },
-      };
+    return adoptNamed('bottom_nav', p, {
+      select: function (i, ev) { if (o.onChange) o.onChange(i, items[i], ev); },
     });
-    return adopt('bottom_nav', p, handlers);
   };
 
   /* ── Sidebar ───────────────────────────────────────────────────── */
@@ -198,15 +268,14 @@
         badge: unwrap(it.badge),
       };
     });
-    var handlers = {};
-    (items || []).forEach(function (it, i) {
-      handlers[id + '_item' + i] = {
-        onClick: function (ev) {
-          if (o.onSelect) o.onSelect(i, it, ev);
-        },
-      };
+    if (o.active !== undefined) {
+      p.active = o.active;
+    } else {
+      (items || []).forEach(function (it, i) { if (it.active) p.active = i; });
+    }
+    return adoptNamed('sidebar', p, {
+      select: function (i, ev) { if (o.onSelect) o.onSelect(i, items[i], ev); },
     });
-    return adopt('sidebar', p, handlers);
   };
 
   /* ── AppBar ────────────────────────────────────────────────────── */
@@ -320,13 +389,117 @@
     return adopt('adaptive_shell', p, handlers);
   };
 
+  /* ── Typography & content ──────────────────────────────────────── */
+  kit.Heading = make('heading', 'title');
+  kit.Section = make('section', 'body');
+  kit.Label = make('label', 'text');
+  kit.Caption = make('caption', 'text');
+  kit.CodeText = make('code_text', 'text');
+  kit.Kbd = make('kbd', 'text');
+  kit.Blockquote = make('blockquote', 'text');
+  kit.Callout = make('callout', 'text');
+
+  /* ── Layout ────────────────────────────────────────────────────── */
+  kit.Page = make('page', 'body');
+  kit.Cluster = make('cluster', 'items');
+  kit.SplitPane = make('split_pane');
+  kit.StickyHeader = make('sticky_header', 'body');
+
+  /* ── Data display ──────────────────────────────────────────────── */
+  kit.StatRow = make('stat_row');
+  kit.Delta = make('delta', 'value');
+  kit.KeyValue = make('key_value');
+  kit.DescriptionList = make('description_list');
+  kit.EmptyState = make('empty_state', 'text');
+  kit.ErrorState = make('error_state', 'text');
+  kit.LoadingState = make('loading_state', 'text');
+  kit.Presence = make('presence', 'label');
+  kit.Meter = make('meter');
+  kit.Rating = make('rating');
+  kit.AvatarGroup = make('avatar_group', 'names');
+  kit.Timeline = make('timeline', 'items');
+
+  /* ── Forms ─────────────────────────────────────────────────────── */
+  kit.Field = make('field');
+  kit.FormActions = make('form_actions');
+  kit.SearchField = make('search_field');
+  kit.NumberField = make('number_field');
+  kit.PasswordField = make('password_field');
+  kit.OtpField = make('otp_field');
+  kit.CheckboxGroup = make('checkbox_group', 'items');
+  kit.RadioGroup = make('radio_group', 'items');
+  kit.SwitchRow = make('switch_row');
+  kit.SliderRow = make('slider_row');
+  kit.ValidationSummary = make('validation_summary', 'errors');
+  kit.FileDrop = make('file_drop');
+
+  /* ── Navigation ────────────────────────────────────────────────── */
+  kit.Breadcrumb = make('breadcrumb', 'items');
+  kit.Pagination = make('pagination');
+  kit.Steps = make('steps', 'items');
+  kit.Toolbar = make('toolbar', 'items');
+  kit.Menu = make('menu', 'items');
+  kit.Tree = make('tree', 'items');
+  kit.Footer = make('footer', 'links');
+
+  /* ── Overlays ──────────────────────────────────────────────────── */
+  kit.Drawer = make('drawer', 'body');
+  kit.Popover = make('popover', 'body');
+  kit.Tooltip = make('tooltip', 'text');
+  kit.Banner = make('banner', 'text');
+  kit.CommandPalette = make('command_palette');
+  kit.ContextMenu = make('context_menu', 'items');
+  kit.ConfirmDialog = make('confirm_dialog', 'body');
+
+  /* ── Feedback & status ─────────────────────────────────────────── */
+  kit.Alert = make('alert', 'text');
+  kit.StatusBar = make('status_bar', 'label');
+  kit.ProgressLine = make('progress_line', 'label');
+  kit.ToastStack = make('toast_stack', 'items');
+  kit.Checklist = make('checklist', 'items');
+  kit.NotificationBell = make('notification_bell');
+  kit.ConnectionState = make('connection_state', 'label');
+
+  /* ── Assistant / agent ─────────────────────────────────────────── */
+  kit.AgentMessage = make('agent_message', 'text');
+  kit.ToolCall = make('tool_call');
+  kit.Reasoning = make('reasoning', 'steps');
+  kit.Composer = make('composer');
+  kit.Citation = make('citation');
+  kit.DiffBlock = make('diff_block', 'lines');
+  kit.AgentStatus = make('agent_status', 'label');
+  kit.Artifact = make('artifact');
+
   /* Design-token introspection. The authoritative palette lives in
    * `sofuu-ui/src/kit/style.rs`; this mirror is read-only metadata for
    * user code and never drives layout. */
   kit.tokens = {
     tones: {
-      neutral: 0x64748b, info: 0x3b82f6, ok: 0x22c55e, warn: 0xf59e0b,
-      danger: 0xef4444, accent: 0x3b82f6, violet: 0x8b5cf6,
+      neutral: 0x65656d, info: 0x2f6f8f, ok: 0x28704f,
+      warn: 0x9c5f0d, danger: 0xa83b32,
+    },
+    light: {
+      bg: 0xfafafa, surface_0: 0xf4f4f5, surface_1: 0xffffff,
+      surface_2: 0xf4f4f5, surface_3: 0xe7e7ea,
+      text_1: 0x18181b, text_2: 0x3f3f46, text_3: 0x5a5a61, text_4: 0x65656d,
+      ink_bg: 0x18181b, ink_fg: 0xfafafa,
+      border: 0x18181b, border_strong: 0x18181b, focus_ring: 0x18181b,
+    },
+    dark: {
+      bg: 0x0b0b0c, surface_0: 0x0f0f11, surface_1: 0x161618,
+      surface_2: 0x1c1c20, surface_3: 0x26262b,
+      text_1: 0xf4f4f5, text_2: 0xd4d4d8, text_3: 0xa1a1a9, text_4: 0x8e8e96,
+      ink_bg: 0xf4f4f5, ink_fg: 0x161618,
+      border: 0xffffff, border_strong: 0xffffff, focus_ring: 0xf4f4f5,
+    },
+    type: {
+      caption: 11, label: 12, body: 13, title: 15,
+      heading: 20, display: 28, mono: 12,
+    },
+    density: {
+      compact: { control: 28, row: 32 },
+      default: { control: 36, row: 40 },
+      comfortable: { control: 44, row: 48 },
     },
     color: function (rgb, alpha) {
       var a = (alpha === undefined) ? 255 : alpha;
@@ -338,11 +511,11 @@
       return kit.tokens.color(t, alpha);
     },
     radius: function (r) {
-      if (r === undefined) return [14, 14, 14, 14];
+      if (r === undefined) return [6, 6, 6, 6];
       if (typeof r === 'number') return [r, r, r, r];
       if (Array.isArray(r) && r.length === 4) return r;
       if (Array.isArray(r) && r.length === 2) return [r[0], r[0], r[1], r[1]];
-      return [14, 14, 14, 14];
+      return [6, 6, 6, 6];
     },
     modes: ['mobile', 'tablet', 'desktop'],
   };

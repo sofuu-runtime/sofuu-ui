@@ -58,7 +58,11 @@ pub enum ImageError {
     /// JPEG decoder rejected the stream.
     Jpeg(String),
     /// Width/height or buffer length is inconsistent.
-    InvalidDimensions { width: u32, height: u32, bytes: usize },
+    InvalidDimensions {
+        width: u32,
+        height: u32,
+        bytes: usize,
+    },
     /// The image cannot fit the configured atlas page even after downscaling.
     ImageTooLarge { width: u32, height: u32, max: u32 },
     /// The decoded bitmap would exceed the configured VRAM budget.
@@ -74,10 +78,9 @@ impl fmt::Display for ImageError {
             Self::UnsupportedFormat => {
                 write!(f, "unsupported image format (expected PNG, JPEG or WebP)")
             }
-            Self::WebpNeedsPlatformDecoder => write!(
-                f,
-                "WebP decoding requires a platform codec in this build"
-            ),
+            Self::WebpNeedsPlatformDecoder => {
+                write!(f, "WebP decoding requires a platform codec in this build")
+            }
             Self::Png(e) => write!(f, "PNG decode failed: {e}"),
             Self::Jpeg(e) => write!(f, "JPEG decode failed: {e}"),
             Self::InvalidDimensions {
@@ -88,14 +91,9 @@ impl fmt::Display for ImageError {
                 f,
                 "invalid image dimensions {width}x{height} for {bytes} bytes"
             ),
-            Self::ImageTooLarge {
-                width,
-                height,
-                max,
-            } => write!(
-                f,
-                "image {width}x{height} cannot fit a {max}px atlas page"
-            ),
+            Self::ImageTooLarge { width, height, max } => {
+                write!(f, "image {width}x{height} cannot fit a {max}px atlas page")
+            }
             Self::VramBudgetExceeded { needed, budget } => write!(
                 f,
                 "image needs {needed} bytes but the atlas budget is {budget} bytes"
@@ -171,8 +169,7 @@ impl DecodedImage {
         if self.width <= max_dim && self.height <= max_dim {
             return Ok(self.clone());
         }
-        let scale = (max_dim as f32 / self.width as f32)
-            .min(max_dim as f32 / self.height as f32);
+        let scale = (max_dim as f32 / self.width as f32).min(max_dim as f32 / self.height as f32);
         let dw = ((self.width as f32 * scale).round() as u32).clamp(1, max_dim);
         let dh = ((self.height as f32 * scale).round() as u32).clamp(1, max_dim);
         let rgba = resample_box(&self.rgba, self.width, self.height, dw, dh);
@@ -233,9 +230,7 @@ pub fn decode_async(bytes: Vec<u8>) -> Receiver<Result<DecodedImage, ImageError>
 
 fn decode_png(bytes: &[u8]) -> Result<DecodedImage, ImageError> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
-    decoder.set_transformations(
-        png::Transformations::EXPAND | png::Transformations::STRIP_16,
-    );
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
         .map_err(|e| ImageError::Png(e.to_string()))?;
@@ -380,12 +375,7 @@ pub struct FittedImage {
 }
 
 /// Compute the destination rect and source UV crop for a fit mode.
-pub fn fit_image(
-    fit: ImageFit,
-    dest: [f32; 4],
-    src_w: u32,
-    src_h: u32,
-) -> FittedImage {
+pub fn fit_image(fit: ImageFit, dest: [f32; 4], src_w: u32, src_h: u32) -> FittedImage {
     let [x, y, dw, dh] = dest;
     let (sw, sh) = (src_w.max(1) as f32, src_h.max(1) as f32);
     if dw <= 0.0 || dh <= 0.0 {
@@ -516,17 +506,9 @@ impl ImagePage {
                 return Some(slot);
             }
         }
-        let y = self
-            .shelves
-            .last()
-            .map(|s| s.y + s.h)
-            .unwrap_or(0);
+        let y = self.shelves.last().map(|s| s.y + s.h).unwrap_or(0);
         if y + h <= self.height {
-            self.shelves.push(Shelf {
-                y,
-                h,
-                cursor: w,
-            });
+            self.shelves.push(Shelf { y, h, cursor: w });
             return Some(Slot {
                 x: 0,
                 y,
@@ -541,11 +523,8 @@ impl ImagePage {
     /// Rebuild this page's shelves from its live slots (sorted tallest first).
     /// Returns false and leaves the page untouched when repacking cannot fit.
     fn repack(&mut self, generation: u64) -> bool {
-        let mut live: Vec<(u64, u32, u32)> = self
-            .slots
-            .iter()
-            .map(|(k, s)| (*k, s.w, s.h))
-            .collect();
+        let mut live: Vec<(u64, u32, u32)> =
+            self.slots.iter().map(|(k, s)| (*k, s.w, s.h)).collect();
         live.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
         let mut shelves: Vec<Shelf> = Vec::new();
         let mut slots: Vec<(u64, Slot)> = Vec::with_capacity(live.len());
@@ -569,11 +548,7 @@ impl ImagePage {
                 if y + h > self.height {
                     return false;
                 }
-                shelves.push(Shelf {
-                    y,
-                    h,
-                    cursor: w,
-                });
+                shelves.push(Shelf { y, h, cursor: w });
                 placed = Some(Slot {
                     x: 0,
                     y,
@@ -981,7 +956,9 @@ mod tests {
         let mut atlas = ImageAtlas::with_page_size(256, 1);
         let keys = [1, 2, 3];
         for k in keys {
-            atlas.insert(k, solid(64, 64, [255, 255, 255, 255])).unwrap();
+            atlas
+                .insert(k, solid(64, 64, [255, 255, 255, 255]))
+                .unwrap();
         }
         assert_eq!(atlas.len(), 3);
         assert_eq!(atlas.page_count(), 1);
@@ -997,10 +974,8 @@ mod tests {
             for j in i + 1..rects.len() {
                 let a = rects[i];
                 let b = rects[j];
-                let disjoint = a.0 + a.2 <= b.0
-                    || b.0 + b.2 <= a.0
-                    || a.1 + a.3 <= b.1
-                    || b.1 + b.3 <= a.1;
+                let disjoint =
+                    a.0 + a.2 <= b.0 || b.0 + b.2 <= a.0 || a.1 + a.3 <= b.1 || b.1 + b.3 <= a.1;
                 assert!(disjoint, "atlas slots overlap: {a:?} vs {b:?}");
             }
         }
@@ -1011,7 +986,9 @@ mod tests {
         // 256px page = 256 KB; 1 MB budget = 4 pages.
         let mut atlas = ImageAtlas::with_page_size(256, 1);
         for k in 0..40u64 {
-            atlas.insert(k, solid(128, 128, [k as u8, 0, 0, 255])).unwrap();
+            atlas
+                .insert(k, solid(128, 128, [k as u8, 0, 0, 255]))
+                .unwrap();
             assert!(
                 atlas.vram_bytes() <= 1024 * 1024,
                 "VRAM cap exceeded: {} bytes",

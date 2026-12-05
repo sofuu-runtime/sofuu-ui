@@ -95,9 +95,59 @@ pub enum FxKind {
     Typewriter,
     Confetti,
     SparkBurst,
+    // ── Interaction signatures ──────────────────────────────────────────────
+    /// Square-wave opacity for carets and recording dots.
+    CaretBlink,
+    /// Slow vertical drift (ambient).
+    Float,
+    /// Slow scale breathing (ambient).
+    Breathe,
+    /// Horizontal reveal from the node's left edge (one-shot).
+    DrawIn,
+    /// Looping horizontal travel for tickers (ambient).
+    Marquee,
+    /// Pointer-driven counter-translation inside the node bounds.
+    Parallax,
+    /// 2px lift + 1% scale while hovered.
+    HoverLift,
+    /// Compress while pressed.
+    PressCompress,
 }
 
 impl FxKind {
+    /// Every shipped effect, in registry order. Kept exhaustive so the
+    /// catalog tests fail when a variant is added without metadata.
+    pub const ALL: [FxKind; 28] = [
+        FxKind::Enter,
+        FxKind::Fade,
+        FxKind::Slide,
+        FxKind::ScalePop,
+        FxKind::Shake,
+        FxKind::NumberRoll,
+        FxKind::Shared,
+        FxKind::Shimmer,
+        FxKind::TouchRipple,
+        FxKind::BorderBeam,
+        FxKind::CursorGlow,
+        FxKind::Aurora,
+        FxKind::PulseRing,
+        FxKind::VoiceOrb,
+        FxKind::BackdropBlur,
+        FxKind::TextShimmer,
+        FxKind::TextScramble,
+        FxKind::Typewriter,
+        FxKind::Confetti,
+        FxKind::SparkBurst,
+        FxKind::CaretBlink,
+        FxKind::Float,
+        FxKind::Breathe,
+        FxKind::DrawIn,
+        FxKind::Marquee,
+        FxKind::Parallax,
+        FxKind::HoverLift,
+        FxKind::PressCompress,
+    ];
+
     /// Ambient modes request frames continuously until the host pauses them.
     pub const fn is_ambient(self) -> bool {
         matches!(
@@ -109,6 +159,10 @@ impl FxKind {
                 | FxKind::PulseRing
                 | FxKind::VoiceOrb
                 | FxKind::TextShimmer
+                | FxKind::CaretBlink
+                | FxKind::Float
+                | FxKind::Breathe
+                | FxKind::Marquee
         )
     }
 
@@ -927,6 +981,7 @@ impl FxEngine {
         rect: ComputedRect,
         specs: &[FxSpec],
         pressed: bool,
+        hovered: bool,
         pointer: [f32; 2],
     ) -> NodeFx {
         let mut out = NodeFx::for_rect(rect);
@@ -1033,6 +1088,81 @@ impl FxEngine {
                             .origin
                             .unwrap_or([rect.x + rect.w * 0.5, rect.y + rect.h * 0.5]);
                         self.spawn_particles(burst.kind, origin, burst.count, burst.seed);
+                    }
+                }
+                FxKind::CaretBlink => {
+                    if !self.reduced_motion {
+                        self.ambient = true;
+                        let hz = spec.speed.max(0.05);
+                        let on = (self.time * hz).fract() < 0.5;
+                        if !on {
+                            out.opacity = 0.0;
+                        }
+                    }
+                }
+                FxKind::Float => {
+                    if !self.reduced_motion {
+                        self.ambient = true;
+                        let amp = spec.radius.clamp(1.0, 24.0);
+                        let phase = self.time * spec.speed.max(0.05) * std::f32::consts::TAU * 0.25;
+                        out.translate[1] += phase.sin() * amp;
+                    }
+                }
+                FxKind::Breathe => {
+                    if !self.reduced_motion {
+                        self.ambient = true;
+                        let amp = spec.intensity.clamp(0.0, 1.0) * 0.02;
+                        let phase = self.time * spec.speed.max(0.05) * std::f32::consts::TAU * 0.25;
+                        out.scale *= 1.0 + phase.sin() * amp;
+                    }
+                }
+                FxKind::DrawIn => {
+                    let key = (node_id.to_string(), index);
+                    let duration = spec.duration_secs().max(0.18);
+                    let motion = self
+                        .motions
+                        .entry(key)
+                        .or_insert_with(|| Motion::new(spec, duration));
+                    if !motion.started || (is_new && motion.settled) {
+                        motion.restart();
+                    }
+                    let t = ease_out_cubic(motion.progress());
+                    out.scale_origin[0] = rect.x;
+                    out.scale *= t.max(0.001);
+                    out.opacity *= t;
+                }
+                FxKind::Marquee => {
+                    if !self.reduced_motion {
+                        self.ambient = true;
+                        let span = if spec.slide_x.abs() > 0.0 {
+                            spec.slide_x.abs()
+                        } else {
+                            spec.radius.clamp(8.0, 240.0)
+                        };
+                        let phase = (self.time * spec.speed.max(0.05) * 0.18).fract();
+                        out.translate[0] -= phase * span;
+                    }
+                }
+                FxKind::Parallax => {
+                    if !self.reduced_motion {
+                        let reach = spec.radius.clamp(1.0, 12.0);
+                        let nx = ((pointer[0] - (rect.x + rect.w * 0.5)) / rect.w.max(1.0))
+                            .clamp(-1.0, 1.0);
+                        let ny = ((pointer[1] - (rect.y + rect.h * 0.5)) / rect.h.max(1.0))
+                            .clamp(-1.0, 1.0);
+                        out.translate[0] -= nx * reach;
+                        out.translate[1] -= ny * reach;
+                    }
+                }
+                FxKind::HoverLift => {
+                    if hovered && !self.reduced_motion {
+                        out.translate[1] -= spec.slide_y.abs().max(2.0);
+                        out.scale *= 1.0 + spec.intensity.clamp(0.0, 1.0) * 0.01;
+                    }
+                }
+                FxKind::PressCompress => {
+                    if pressed && !self.reduced_motion {
+                        out.scale *= 1.0 - spec.intensity.clamp(0.0, 1.0) * 0.03;
                     }
                 }
                 _ => {}
@@ -1570,6 +1700,86 @@ mod tests {
     }
 
     #[test]
+    fn caret_blink_gates_opacity_on_its_square_wave() {
+        let mut engine = FxEngine::new();
+        let specs = [FxSpec::new(FxKind::CaretBlink)];
+        let on = engine.node_fx("caret", rect(), &specs, false, false, [0.0, 0.0]);
+        assert!((on.opacity - 1.0).abs() < 1e-4, "{on:?}");
+        for _ in 0..61 {
+            engine.step(1.0 / 120.0);
+        }
+        let off = engine.node_fx("caret", rect(), &specs, false, false, [0.0, 0.0]);
+        assert!(
+            off.opacity < 1e-4,
+            "half a second later the caret is off: {off:?}"
+        );
+    }
+
+    #[test]
+    fn draw_in_reveals_from_the_left_and_settles() {
+        let mut engine = FxEngine::new();
+        let specs = [FxSpec::new(FxKind::DrawIn).with_duration_ms(240.0)];
+        let first = engine.node_fx("rule", rect(), &specs, false, false, [0.0, 0.0]);
+        assert!(first.scale < 0.2, "starts collapsed: {first:?}");
+        assert!((first.scale_origin[0] - rect().x).abs() < 1e-4);
+        let mut last = first;
+        for _ in 0..120 {
+            engine.step(1.0 / 120.0);
+            engine.begin_compile();
+            last = engine.node_fx("rule", rect(), &specs, false, false, [0.0, 0.0]);
+            engine.end_frame();
+        }
+        assert!((last.scale - 1.0).abs() < 1e-3, "{last:?}");
+        assert!((last.opacity - 1.0).abs() < 1e-3, "{last:?}");
+    }
+
+    #[test]
+    fn parallax_counter_translates_against_the_pointer() {
+        let mut engine = FxEngine::new();
+        let specs = [FxSpec::new(FxKind::Parallax)];
+        let fx = engine.node_fx("card", rect(), &specs, false, false, [400.0, 200.0]);
+        assert!(
+            fx.translate[0] < 0.0,
+            "pointer right -> content left: {fx:?}"
+        );
+        assert!(fx.translate[1] < 0.0, "pointer below -> content up: {fx:?}");
+        let centre = engine.node_fx("card", rect(), &specs, false, false, [120.0, 70.0]);
+        assert!(centre.translate[0].abs() < 1e-3, "{centre:?}");
+    }
+
+    #[test]
+    fn hover_lifts_and_press_compresses() {
+        let mut engine = FxEngine::new();
+        let hover = [FxSpec::new(FxKind::HoverLift)];
+        let lifted = engine.node_fx("btn", rect(), &hover, false, true, [0.0, 0.0]);
+        assert!(lifted.translate[1] <= -2.0, "{lifted:?}");
+        assert!(lifted.scale > 1.0, "{lifted:?}");
+        let press = [FxSpec::new(FxKind::PressCompress)];
+        let pressed = engine.node_fx("btn", rect(), &press, true, true, [0.0, 0.0]);
+        assert!(pressed.scale < 1.0, "{pressed:?}");
+    }
+
+    #[test]
+    fn interaction_signatures_are_registered_as_ambient() {
+        for kind in [
+            FxKind::CaretBlink,
+            FxKind::Float,
+            FxKind::Breathe,
+            FxKind::Marquee,
+        ] {
+            assert!(kind.is_ambient(), "{kind:?}");
+        }
+        for kind in [
+            FxKind::DrawIn,
+            FxKind::Parallax,
+            FxKind::HoverLift,
+            FxKind::PressCompress,
+        ] {
+            assert!(!kind.is_ambient(), "{kind:?}");
+        }
+    }
+
+    #[test]
     fn enter_motion_starts_transparent_and_settles_under_idle_budget() {
         let mut engine = FxEngine::new();
         let spec = FxSpec::new(FxKind::Enter);
@@ -1579,7 +1789,7 @@ mod tests {
         let last = loop {
             engine.step(dt);
             engine.begin_compile();
-            let fx = engine.node_fx("card", rect(), &specs, false, [0.0, 0.0]);
+            let fx = engine.node_fx("card", rect(), &specs, false, false, [0.0, 0.0]);
             engine.end_frame();
             steps += 1;
             if !engine.is_animating() || steps > 240 {
@@ -1604,15 +1814,15 @@ mod tests {
         let specs_a = [a];
         let specs_b = [b];
         engine.begin_compile();
-        let _ = engine.node_fx("a", rect(), &specs_a, false, [0.0, 0.0]);
-        let _ = engine.node_fx("b", rect(), &specs_b, false, [0.0, 0.0]);
+        let _ = engine.node_fx("a", rect(), &specs_a, false, false, [0.0, 0.0]);
+        let _ = engine.node_fx("b", rect(), &specs_b, false, false, [0.0, 0.0]);
         engine.end_frame();
         for _ in 0..8 {
             engine.step(1.0 / 120.0);
         }
         engine.begin_compile();
-        let fx_a = engine.node_fx("a", rect(), &specs_a, false, [0.0, 0.0]);
-        let fx_b = engine.node_fx("b", rect(), &specs_b, false, [0.0, 0.0]);
+        let fx_a = engine.node_fx("a", rect(), &specs_a, false, false, [0.0, 0.0]);
+        let fx_b = engine.node_fx("b", rect(), &specs_b, false, false, [0.0, 0.0]);
         engine.end_frame();
         assert!(fx_a.opacity > fx_b.opacity, "{fx_a:?} vs {fx_b:?}");
         assert!(fx_b.opacity < 0.01, "delayed item must not have started");
@@ -1625,7 +1835,7 @@ mod tests {
         let theme = Theme::dark();
         let mut dl = DrawList::new();
         engine.begin_compile();
-        let _ = engine.node_fx("skel", rect(), &specs, false, [0.0, 0.0]);
+        let _ = engine.node_fx("skel", rect(), &specs, false, false, [0.0, 0.0]);
         engine.emit_effects("skel", rect(), &specs, &theme, [0.0, 0.0], false, &mut dl);
         engine.end_frame();
         assert!(engine.is_animating(), "ambient shimmer requests frames");
@@ -1634,7 +1844,7 @@ mod tests {
         engine.set_reduced_motion(true);
         dl.reset([1280.0, 800.0]);
         engine.begin_compile();
-        let _ = engine.node_fx("skel", rect(), &specs, false, [0.0, 0.0]);
+        let _ = engine.node_fx("skel", rect(), &specs, false, false, [0.0, 0.0]);
         engine.emit_effects("skel", rect(), &specs, &theme, [0.0, 0.0], false, &mut dl);
         engine.end_frame();
         assert!(!engine.is_animating(), "reduced motion must stop ambient");
@@ -1647,8 +1857,8 @@ mod tests {
         let mut engine = FxEngine::new();
         let specs = [FxSpec::new(FxKind::TouchRipple)];
         engine.begin_compile();
-        let _ = engine.node_fx("btn", rect(), &specs, true, [0.0, 0.0]);
-        let _ = engine.node_fx("btn", rect(), &specs, false, [0.0, 0.0]);
+        let _ = engine.node_fx("btn", rect(), &specs, true, false, [0.0, 0.0]);
+        let _ = engine.node_fx("btn", rect(), &specs, false, false, [0.0, 0.0]);
         engine.end_frame();
         assert_eq!(engine.active_effect_count(), 1);
         assert!(engine.is_animating());
@@ -1656,7 +1866,7 @@ mod tests {
             &mut engine,
             &mut |e| {
                 e.begin_compile();
-                let _ = e.node_fx("btn", rect(), &specs, false, [0.0, 0.0]);
+                let _ = e.node_fx("btn", rect(), &specs, false, false, [0.0, 0.0]);
                 e.end_frame();
             },
             1.2,
@@ -1675,7 +1885,7 @@ mod tests {
         for _ in 0..60 {
             engine.step(1.0 / 120.0);
             engine.begin_compile();
-            let fx = engine.node_fx("form", rect(), &specs, false, [0.0, 0.0]);
+            let fx = engine.node_fx("form", rect(), &specs, false, false, [0.0, 0.0]);
             engine.end_frame();
             max = max.max(fx.shake[0].abs());
         }
@@ -1777,11 +1987,11 @@ mod tests {
             ..ComputedRect::default()
         };
         engine.begin_compile();
-        let _ = engine.node_fx("thumb", old, &specs, false, [0.0, 0.0]);
+        let _ = engine.node_fx("thumb", old, &specs, false, false, [0.0, 0.0]);
         engine.end_frame();
         engine.step(1.0 / 120.0);
         engine.begin_compile();
-        let fx = engine.node_fx("detail", new, &specs, false, [0.0, 0.0]);
+        let fx = engine.node_fx("detail", new, &specs, false, false, [0.0, 0.0]);
         engine.end_frame();
         assert!(fx.scale < 1.0, "must start small like the old rect: {fx:?}");
         assert!(
@@ -1904,6 +2114,7 @@ mod audit_compat_tests {
             x: rect.x + 12.0,
             y: rect.y + 12.0,
             button: 0,
+            modifiers: 0,
         });
         let _ = hits;
         let events = engine.handle_input(crate::hit_test::InputEvent::PointerUp {
@@ -1965,6 +2176,7 @@ mod audit_compat_tests {
             x: rect.x + 12.0,
             y: rect.y + 12.0,
             button: 0,
+            modifiers: 0,
         });
         let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         let _ = engine.handle_input(crate::hit_test::InputEvent::PointerUp {

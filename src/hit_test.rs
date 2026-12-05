@@ -11,17 +11,47 @@ use crate::theme::ThemeMode;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InputEvent {
-    PointerMove { x: f32, y: f32 },
-    PointerDown { x: f32, y: f32, button: u8 },
-    PointerUp { x: f32, y: f32, button: u8 },
-    Scroll { x: f32, y: f32, delta_x: f32, delta_y: f32 },
-    KeyDown { key: String, modifiers: u32 },
-    TextInput { text: String },
+    PointerMove {
+        x: f32,
+        y: f32,
+    },
+    PointerDown {
+        x: f32,
+        y: f32,
+        button: u8,
+        /// Modifier bits (`MOD_SHIFT`, `MOD_CTRL`, ...) at press time.
+        #[serde(default)]
+        modifiers: u32,
+    },
+    PointerUp {
+        x: f32,
+        y: f32,
+        button: u8,
+    },
+    Scroll {
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+    },
+    KeyDown {
+        key: String,
+        modifiers: u32,
+    },
+    TextInput {
+        text: String,
+    },
     /// Host clipboard paste (bridged from AppKit/UIKit/Android/Win32/Wayland).
-    Paste { text: String },
+    Paste {
+        text: String,
+    },
     /// Hardware/system Back button or gesture.
     Back,
-    Resize { width: f32, height: f32, scale_factor: f32 },
+    Resize {
+        width: f32,
+        height: f32,
+        scale_factor: f32,
+    },
     CloseRequested,
 }
 
@@ -29,75 +59,220 @@ pub enum InputEvent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UIEvent {
-    Click { id: String },
-    TabChanged { id: String, index: usize },
-    SegmentedChanged { id: String, index: usize },
-    ThemeChanged { id: String, mode: ThemeMode },
-    SwitchToggled { id: String, checked: bool },
-    CheckboxToggled { id: String, checked: bool },
-    RadioSelected { id: String, checked: bool },
-    DisclosureToggled { id: String, open: bool },
-    SelectChanged { id: String, index: usize },
-    TextChanged { id: String, value: String },
-    InputSubmitted { id: String, value: String },
-    TableSorted { id: String, col_index: usize, asc: bool },
-    RowSelected { id: String, row_id: String },
-    FeedItemClicked { id: String, item_id: String },
-    GraphNodeClicked { id: String, node_id: String },
-    SeriesToggled { id: String, series_index: usize },
-    Scrolled { id: String, offset_y: f32 },
+    Click {
+        id: String,
+    },
+    TabChanged {
+        id: String,
+        index: usize,
+    },
+    SegmentedChanged {
+        id: String,
+        index: usize,
+    },
+    ThemeChanged {
+        id: String,
+        mode: ThemeMode,
+    },
+    SwitchToggled {
+        id: String,
+        checked: bool,
+    },
+    CheckboxToggled {
+        id: String,
+        checked: bool,
+    },
+    RadioSelected {
+        id: String,
+        checked: bool,
+    },
+    DisclosureToggled {
+        id: String,
+        open: bool,
+    },
+    SelectChanged {
+        id: String,
+        index: usize,
+    },
+    TextChanged {
+        id: String,
+        value: String,
+    },
+    InputSubmitted {
+        id: String,
+        value: String,
+    },
+    TableSorted {
+        id: String,
+        col_index: usize,
+        asc: bool,
+    },
+    RowSelected {
+        id: String,
+        row_id: String,
+    },
+    FeedItemClicked {
+        id: String,
+        item_id: String,
+    },
+    GraphNodeClicked {
+        id: String,
+        node_id: String,
+    },
+    SeriesToggled {
+        id: String,
+        series_index: usize,
+    },
+    Scrolled {
+        id: String,
+        offset_y: f32,
+    },
     /// Slider / range value changed (already clamped and step-snapped).
-    ValueChanged { id: String, value: f32 },
+    ValueChanged {
+        id: String,
+        value: f32,
+    },
     /// Dual-handle range slider moved; `low <= high` always holds.
-    RangeChanged { id: String, low: f32, high: f32 },
+    RangeChanged {
+        id: String,
+        low: f32,
+        high: f32,
+    },
     /// Virtualized list row tapped.
-    ListItemClicked { id: String, index: usize, item_id: String },
+    ListItemClicked {
+        id: String,
+        index: usize,
+        item_id: String,
+    },
     /// `NavStack` popped (edge swipe, back button, or host request).
-    BackRequested { id: String, route: String },
+    BackRequested {
+        id: String,
+        route: String,
+    },
     /// Pull-to-refresh threshold crossed.
-    RefreshRequested { id: String },
+    RefreshRequested {
+        id: String,
+    },
     /// Headless drag primitive moved by `dx`/`dy` since the previous event.
-    Dragged { id: String, dx: f32, dy: f32 },
+    Dragged {
+        id: String,
+        dx: f32,
+        dy: f32,
+    },
     /// Copy requested; the host should write `text` to the system clipboard.
-    CopyRequested { id: String, text: String },
+    CopyRequested {
+        id: String,
+        text: String,
+    },
     /// Host chrome action (emulator control strip). Never produced by the
     /// scene compiler; the host injects it so the live pump wakes immediately.
-    EmuAction { action: String },
+    EmuAction {
+        action: String,
+    },
     WindowClosed,
 }
 
 #[derive(Clone, Debug)]
 pub enum HitKind {
-    Surface { id: String },
-    Stat { id: String },
-    TabButton { tabs_id: String, index: usize },
-    SegmentedItem { seg_id: String, index: usize },
-    Button { id: String },
-    ThemeToggle { id: String },
-    Switch { id: String },
-    Checkbox { id: String },
-    Radio { id: String },
-    DisclosureHeader { id: String },
-    SelectTrigger { id: String },
-    SelectOption { id: String, index: usize },
-    Input { id: String },
-    TableHeader { table_id: String, col_index: usize },
-    TableRow { table_id: String, row_id: String },
-    FeedItem { feed_id: String, item_id: String },
-    GraphNode { graph_id: String, node_id: String },
-    PlotArea { id: String },
-    PlotLegendChip { plot_id: String, series_index: usize },
-    ScrollContainer { id: String, max_scroll_y: f32 },
-    Slider { id: String },
-    RangeSlider { id: String },
+    Surface {
+        id: String,
+    },
+    Stat {
+        id: String,
+    },
+    TabButton {
+        tabs_id: String,
+        index: usize,
+    },
+    SegmentedItem {
+        seg_id: String,
+        index: usize,
+    },
+    Button {
+        id: String,
+    },
+    ThemeToggle {
+        id: String,
+    },
+    Switch {
+        id: String,
+    },
+    Checkbox {
+        id: String,
+    },
+    Radio {
+        id: String,
+    },
+    DisclosureHeader {
+        id: String,
+    },
+    SelectTrigger {
+        id: String,
+    },
+    SelectOption {
+        id: String,
+        index: usize,
+    },
+    Input {
+        id: String,
+    },
+    TableHeader {
+        table_id: String,
+        col_index: usize,
+    },
+    TableRow {
+        table_id: String,
+        row_id: String,
+    },
+    FeedItem {
+        feed_id: String,
+        item_id: String,
+    },
+    GraphNode {
+        graph_id: String,
+        node_id: String,
+    },
+    PlotArea {
+        id: String,
+    },
+    PlotLegendChip {
+        plot_id: String,
+        series_index: usize,
+    },
+    ScrollContainer {
+        id: String,
+        max_scroll_y: f32,
+    },
+    Slider {
+        id: String,
+    },
+    RangeSlider {
+        id: String,
+    },
     /// The `×` affordance inside an `Input`.
-    InputClear { id: String },
-    TextArea { id: String },
-    ListItem { list_id: String, index: usize, item_id: String },
-    Pressable { id: String },
-    Draggable { id: String },
-    NavEdge { id: String },
-    OverlayBackdrop { id: String },
+    InputClear {
+        id: String,
+    },
+    TextArea {
+        id: String,
+    },
+    ListItem {
+        list_id: String,
+        index: usize,
+        item_id: String,
+    },
+    Pressable {
+        id: String,
+    },
+    Draggable {
+        id: String,
+    },
+    NavEdge {
+        id: String,
+    },
+    OverlayBackdrop {
+        id: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -483,7 +658,11 @@ impl InteractionState {
         self.edit.as_ref()?;
         self.focused_key.as_ref()?;
         let phase = (now_s - self.caret_epoch_s).rem_euclid(1.0);
-        Some(if phase < 0.5 { 0.5 - phase } else { 1.5 - phase })
+        Some(if phase < 0.5 {
+            0.5 - phase
+        } else {
+            1.5 - phase
+        })
     }
 
     pub fn clear_hits(&mut self) {
@@ -511,14 +690,18 @@ impl InteractionState {
                     return Some((format!("{seg_id}::seg::{index}"), &region.kind))
                 }
                 HitKind::Button { id } => return Some((format!("btn::{id}"), &region.kind)),
-                HitKind::ThemeToggle { id } => return Some((format!("toggle::{id}"), &region.kind)),
+                HitKind::ThemeToggle { id } => {
+                    return Some((format!("toggle::{id}"), &region.kind))
+                }
                 HitKind::Switch { id } => return Some((format!("switch::{id}"), &region.kind)),
                 HitKind::Checkbox { id } => return Some((format!("check::{id}"), &region.kind)),
                 HitKind::Radio { id } => return Some((format!("radio::{id}"), &region.kind)),
                 HitKind::DisclosureHeader { id } => {
                     return Some((format!("disc::{id}"), &region.kind))
                 }
-                HitKind::SelectTrigger { id } => return Some((format!("select::{id}"), &region.kind)),
+                HitKind::SelectTrigger { id } => {
+                    return Some((format!("select::{id}"), &region.kind))
+                }
                 HitKind::SelectOption { id, index } => {
                     return Some((format!("{id}::opt::{index}"), &region.kind))
                 }
@@ -541,12 +724,8 @@ impl InteractionState {
                     series_index,
                 } => return Some((format!("{plot_id}::legend::{series_index}"), &region.kind)),
                 HitKind::Slider { id } => return Some((format!("slider::{id}"), &region.kind)),
-                HitKind::RangeSlider { id } => {
-                    return Some((format!("range::{id}"), &region.kind))
-                }
-                HitKind::InputClear { id } => {
-                    return Some((format!("clear::{id}"), &region.kind))
-                }
+                HitKind::RangeSlider { id } => return Some((format!("range::{id}"), &region.kind)),
+                HitKind::InputClear { id } => return Some((format!("clear::{id}"), &region.kind)),
                 HitKind::TextArea { id } => return Some((format!("textarea::{id}"), &region.kind)),
                 HitKind::ListItem { list_id, index, .. } => {
                     return Some((format!("{list_id}::li::{index}"), &region.kind))
@@ -620,7 +799,10 @@ mod tests {
         };
 
         let clamped = drag(ScrollPhysics::Clamped);
-        assert_eq!(clamped.overscroll, 0.0, "desktop does not move past the edge");
+        assert_eq!(
+            clamped.overscroll, 0.0,
+            "desktop does not move past the edge"
+        );
         assert_eq!(clamped.offset_y, 0.0);
 
         let apple = drag(ScrollPhysics::RubberBand);
@@ -655,7 +837,10 @@ mod tests {
             android.step(1.0 / 120.0, ScrollPhysics::Stretch);
             android_frames += 1;
         }
-        assert!(apple_frames > 0 && apple_frames < 600, "rubber band settles");
+        assert!(
+            apple_frames > 0 && apple_frames < 600,
+            "rubber band settles"
+        );
         assert!(
             android_frames < apple_frames,
             "Android settles faster ({android_frames} vs {apple_frames} frames)"

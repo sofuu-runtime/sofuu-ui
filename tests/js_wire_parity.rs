@@ -26,7 +26,8 @@ fn js_showcase_json_schema_and_patches_roundtrip_into_ui_engine() {
         r#"{"op":"set_input","id":"inp","value":"ok"}"#,
     ];
     for pjson in follow_ups {
-        let p: ScenePatch = serde_json::from_str(pjson).unwrap_or_else(|e| panic!("bad patch {pjson}: {e}"));
+        let p: ScenePatch =
+            serde_json::from_str(pjson).unwrap_or_else(|e| panic!("bad patch {pjson}: {e}"));
         assert!(engine.apply_patch(p), "patch did not apply: {pjson}");
     }
 
@@ -57,7 +58,8 @@ fn v2_handle_builder_patch_stream_roundtrips() {
         r#"{"op":"append_feed_item","id":"feed","item":{"id":"f1","title":"scan"}}"#,
     ];
     for pjson in follow_ups {
-        let p: ScenePatch = serde_json::from_str(pjson).unwrap_or_else(|e| panic!("bad patch {pjson}: {e}"));
+        let p: ScenePatch =
+            serde_json::from_str(pjson).unwrap_or_else(|e| panic!("bad patch {pjson}: {e}"));
         assert!(engine.apply_patch(p), "patch did not apply: {pjson}");
     }
 
@@ -142,7 +144,6 @@ fn auto_composer_scene_and_patches_roundtrip_via_json_wire() {
     let _ = engine.tick_and_compile(1.0 / 60.0, &mut dl);
     assert!(!dl.quads.is_empty());
 }
-
 
 /// The crate must be testable on its own: both JS files live under `js/`
 /// (copied into the host at `src/js/`), not behind a path into the parent

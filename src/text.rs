@@ -1,8 +1,8 @@
 //! Pre-baked pure-Rust Signed Distance Field (SDF) glyph atlas & text layout engine.
 //!
-//! The built-in atlas (`assets/ui_fonts.sfdf`, `SFD3`) carries five faces in one
+//! The built-in atlas (`assets/ui_fonts.sfdf`, `SFD3`) carries six faces in one
 //! `R8` texture: **Geist Sans** at weights 400/500/600/700 (UI proportional
-//! typography) and **Geist Mono** 400 (numbers, tables, prices, code). Baking
+//! typography) and **Geist Mono** 400/700 (numbers, tables, prices, code). Baking
 //! happens offline in `scripts/bake-sfdf.py`; the runtime only samples distance
 //! fields, so there is zero OS font dependency and zero per-frame CPU
 //! rasterization across Metal, OpenGL, and Vulkan.
@@ -25,6 +25,8 @@ pub enum FontFamily {
     #[default]
     Sans,
     Mono,
+    /// Platform system sans (Android's Roboto), used by host chrome.
+    Roboto,
 }
 
 /// Canonical weight values (the atlas ships one block per value).
@@ -72,6 +74,11 @@ pub struct GlyphMetrics {
 pub struct GlyphBlock {
     pub family: FontFamily,
     pub weight: u16,
+    /// Optical cap-height centre for this face, in `em` units. Faces from
+    /// different families sit on different baselines inside their baked cells,
+    /// so centring with the atlas-wide value shifts a face like Roboto by a
+    /// fraction of a pixel.
+    cap_center_em: f32,
     /// Metrics for ASCII `0x20..=0x7E` + `.notdef` at index 95.
     metrics: Vec<GlyphMetrics>,
     /// `true` for v1 monospace blobs, which keep their ink-derived optical spacing.
@@ -261,10 +268,10 @@ impl GlyphAtlas {
                 let weight = u16::from_le_bytes([data[off + 2], data[off + 3]]);
                 let first = read_u32(off + 4) as usize;
                 let count = read_u32(off + 8) as usize;
-                let family = if fam_tag == 1 {
-                    FontFamily::Mono
-                } else {
-                    FontFamily::Sans
+                let family = match fam_tag {
+                    1 => FontFamily::Mono,
+                    2 => FontFamily::Roboto,
+                    _ => FontFamily::Sans,
                 };
                 block_defs.push((family, weight, first, count));
             }
@@ -310,6 +317,7 @@ impl GlyphAtlas {
             let mut block = GlyphBlock {
                 family,
                 weight,
+                cap_center_em: 0.0,
                 metrics,
                 optical: version == 1,
             };
@@ -319,7 +327,8 @@ impl GlyphAtlas {
             blocks.push(block);
         }
 
-        let pixels = data[entries_off + entry_total..entries_off + entry_total + pixel_bytes].to_vec();
+        let pixels =
+            data[entries_off + entry_total..entries_off + entry_total + pixel_bytes].to_vec();
         // Prefer the Sans regular face for cap optics; fall back to block 0.
         let primary = blocks
             .iter()
@@ -337,10 +346,13 @@ impl GlyphAtlas {
             cap_center_em: 0.0,
             blocks,
         };
-        let (cap_top, cap_center) =
-            atlas.measure_cap_optics(primary, ascender_em);
+        let (cap_top, cap_center) = atlas.measure_cap_optics(primary, ascender_em);
         atlas.cap_top_em = cap_top;
         atlas.cap_center_em = cap_center;
+        for i in 0..atlas.blocks.len() {
+            let (_, center) = atlas.measure_cap_optics(i, ascender_em);
+            atlas.blocks[i].cap_center_em = center;
+        }
         // Optical ink derivation needs the pixel buffer, which existed only after
         // the move above — finish v1 spacing now.
         if version == 1 {
@@ -382,6 +394,13 @@ impl GlyphAtlas {
     #[inline]
     pub fn centered_pen_y(&self, rect_y: f32, rect_h: f32, px_size: f32) -> f32 {
         rect_y + rect_h * 0.5 - self.cap_center_em * px_size
+    }
+
+    /// [`Self::centered_pen_y`] for an explicit face: each block carries its
+    /// own cap-centre, so mixed families stay optically centred.
+    #[inline]
+    pub fn centered_pen_y_styled(&self, rect_y: f32, rect_h: f32, style: TextStyle) -> f32 {
+        rect_y + rect_h * 0.5 - self.block(style.family, style.weight).cap_center_em * style.size
     }
 
     /// Compute the baseline for a secondary smaller font size `sub_px` so it
@@ -677,8 +696,8 @@ impl GlyphAtlas {
                 if let Some(last) = lines.last_mut() {
                     let w = self.range_width(&text[last.start..last.end], block, style, kern);
                     if w > limit_w || last.end < text.len() {
-                        let (range, ew) =
-                            self.ellipsize_end(text, last.start, last.end, block, style, kern, limit_w);
+                        let (range, ew) = self
+                            .ellipsize_end(text, last.start, last.end, block, style, kern, limit_w);
                         last.end = range;
                         last.width = ew;
                     }
@@ -763,7 +782,17 @@ impl GlyphAtlas {
         let clip = dl.current_clip_id();
         let start = dl.glyphs.len();
         let block = self.block(style.family, style.weight);
-        self.emit_into(text, x, y, style, block, color, max_width, &mut dl.glyphs, clip);
+        self.emit_into(
+            text,
+            x,
+            y,
+            style,
+            block,
+            color,
+            max_width,
+            &mut dl.glyphs,
+            clip,
+        );
         let added = dl.glyphs.len() - start;
         dl.record_glyph_batch(start, added);
     }
@@ -802,10 +831,7 @@ impl GlyphAtlas {
                             pen + m.quad_offset_x_em * c.style.size,
                             gy + m.quad_offset_y_em * c.style.size,
                         ],
-                        size: [
-                            m.quad_w_em * c.style.size,
-                            m.quad_h_em * c.style.size,
-                        ],
+                        size: [m.quad_w_em * c.style.size, m.quad_h_em * c.style.size],
                         uv: m.uv,
                         color: c.color,
                         px_range: self.px_range,
@@ -813,7 +839,11 @@ impl GlyphAtlas {
                         _pad: 0,
                     });
                 }
-                pen += c.style.size * self.block(c.style.family, c.style.weight).metrics(c.ch).prop_advance_em;
+                pen += c.style.size
+                    * self
+                        .block(c.style.family, c.style.weight)
+                        .metrics(c.ch)
+                        .prop_advance_em;
             }
         }
         let added = dl.glyphs.len() - start;
@@ -1074,7 +1104,9 @@ impl GlyphAtlas {
             let x0 = (m.uv[0] * self.width as f32).round() as u32;
             let y0 = (m.uv[1] * self.height as f32).round() as u32;
             let x1 = (m.uv[2] * self.width as f32).round().min(self.width as f32) as u32;
-            let y1 = (m.uv[3] * self.height as f32).round().min(self.height as f32) as u32;
+            let y1 = (m.uv[3] * self.height as f32)
+                .round()
+                .min(self.height as f32) as u32;
             let cell_h = y1.saturating_sub(y0).max(1) as f32;
             let mut min_row = u32::MAX;
             let mut max_row = 0u32;
@@ -1157,7 +1189,11 @@ fn wrap_paragraph(
     }
     let Some(limit) = max_w else {
         let w = atlas.range_width(&text[start..end], block, style, kern);
-        lines.push(TextLine { start, end, width: w });
+        lines.push(TextLine {
+            start,
+            end,
+            width: w,
+        });
         return;
     };
     if end <= start {
@@ -1307,7 +1343,10 @@ fn derive_optical_metrics(
             let target_lsb = (prop_adv - ink_w_em) * 0.5;
             m.prop_advance_em = prop_adv;
             m.prop_offset_x_em = m.quad_offset_x_em + target_lsb - lsb_em;
-        } else if matches!(ch, '(' | ')' | '[' | ']' | '{' | '}' | '/' | '\\' | '-' | '_') {
+        } else if matches!(
+            ch,
+            '(' | ')' | '[' | ']' | '{' | '}' | '/' | '\\' | '-' | '_'
+        ) {
             let prop_adv = (ink_w_em + 0.15).clamp(0.36, 0.56);
             let target_lsb = (prop_adv - ink_w_em) * 0.5;
             m.prop_advance_em = prop_adv;
@@ -1333,9 +1372,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn baked_weights_select_distinct_faces() {
+        let atlas = GlyphAtlas::builtin();
+        for (family, weight) in [
+            (FontFamily::Sans, WEIGHT_REGULAR),
+            (FontFamily::Sans, WEIGHT_MEDIUM),
+            (FontFamily::Sans, WEIGHT_SEMIBOLD),
+            (FontFamily::Sans, WEIGHT_BOLD),
+            (FontFamily::Mono, WEIGHT_REGULAR),
+            (FontFamily::Mono, WEIGHT_BOLD),
+        ] {
+            let style = TextStyle::new(32.0, family, weight);
+            let m = atlas.metrics_styled('M', style);
+            let block = atlas.block(family, weight);
+            assert_eq!(block.family, family, "family {family:?} {weight}");
+            assert_eq!(block.weight, weight, "weight {family:?} {weight}");
+            assert!(
+                m.uv[2] > m.uv[0] && m.uv[3] > m.uv[1],
+                "glyph missing for {family:?} {weight}"
+            );
+        }
+        // A monospaced bold face keeps the regular advance by definition, so
+        // "distinct" means a different atlas block/UVs, not a wider run.
+        let mono_regular = atlas.metrics_styled('M', TextStyle::mono(40.0));
+        let mono_bold =
+            atlas.metrics_styled('M', TextStyle::new(40.0, FontFamily::Mono, WEIGHT_BOLD));
+        assert_ne!(
+            mono_bold.uv, mono_regular.uv,
+            "mono bold shares the regular atlas block"
+        );
+        let sans_regular = atlas.measure_styled("MMMMM", TextStyle::sans(40.0, WEIGHT_REGULAR));
+        let sans_bold = atlas.measure_styled("MMMMM", TextStyle::sans(40.0, WEIGHT_BOLD));
+        assert!(
+            sans_bold.0 > sans_regular.0,
+            "sans bold {sans_bold:?} <= regular {sans_regular:?}"
+        );
+    }
+
+    #[test]
     fn builtin_atlas_has_sans_weights_and_mono_in_one_texture() {
         let atlas = GlyphAtlas::builtin();
-        assert_eq!(atlas.face_count(), 5);
+        assert_eq!(atlas.face_count(), 7);
         assert!(atlas.width > 0 && atlas.height > 0);
         assert_eq!(atlas.pixels.len(), (atlas.width * atlas.height) as usize);
         assert!((atlas.advance_em - 0.60).abs() < 0.02);
@@ -1366,13 +1443,19 @@ mod tests {
         let atlas = GlyphAtlas::builtin();
         let regular = atlas.metrics_styled('M', TextStyle::sans(14.0, WEIGHT_REGULAR));
         let bold = atlas.metrics_styled('M', TextStyle::sans(14.0, WEIGHT_BOLD));
-        assert_ne!(regular.uv, bold.uv, "weights must use distinct baked blocks");
+        assert_ne!(
+            regular.uv, bold.uv,
+            "weights must use distinct baked blocks"
+        );
         let i_w = atlas.advance('i', TextStyle::sans(14.0, WEIGHT_REGULAR));
         let m_w = atlas.advance('M', TextStyle::sans(14.0, WEIGHT_REGULAR));
         assert!(i_w < m_w * 0.6, "proportional face must not be monospaced");
         let mono_i = atlas.advance('i', TextStyle::mono(14.0));
         let mono_m = atlas.advance('M', TextStyle::mono(14.0));
-        assert!((mono_i - mono_m).abs() < 1e-4, "mono face must stay tabular");
+        assert!(
+            (mono_i - mono_m).abs() < 1e-4,
+            "mono face must stay tabular"
+        );
     }
 
     #[test]
@@ -1398,9 +1481,11 @@ mod tests {
         let style = TextStyle::sans(14.0, WEIGHT_REGULAR);
         let text = "hello world\nsecond line";
         for idx in [0usize, 3, 5, 11, 18] {
-            let (x, line) = atlas.x_for_char_index(text, idx, style, Some(200.0), LineBreak::WordWrap);
+            let (x, line) =
+                atlas.x_for_char_index(text, idx, style, Some(200.0), LineBreak::WordWrap);
             let y = line as f32 * style.size * atlas.line_height_em + style.size * 0.5;
-            let hit = atlas.char_index_at(text, x + 0.1, y, style, Some(200.0), LineBreak::WordWrap);
+            let hit =
+                atlas.char_index_at(text, x + 0.1, y, style, Some(200.0), LineBreak::WordWrap);
             assert_eq!(hit, idx, "caret index {idx} (line {line}, x {x})");
         }
     }

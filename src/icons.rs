@@ -68,7 +68,9 @@ impl IconAtlas {
     pub fn builtin() -> Arc<IconAtlas> {
         static ATLAS: OnceLock<Arc<IconAtlas>> = OnceLock::new();
         ATLAS
-            .get_or_init(|| Arc::new(IconAtlas::from_paths(BUILTIN).expect("built-in icons must parse")))
+            .get_or_init(|| {
+                Arc::new(IconAtlas::from_paths(BUILTIN).expect("built-in icons must parse"))
+            })
             .clone()
     }
 
@@ -117,18 +119,25 @@ impl IconAtlas {
     ///
     /// Custom paths are rasterized lazily (only when this is called), so the
     /// shipped atlas never pays for icons an app does not use.
-    pub fn with_custom(base: &IconAtlas, extra: &[(&'static str, &'static str)]) -> Result<Self, String> {
+    pub fn with_custom(
+        base: &IconAtlas,
+        extra: &[(&'static str, &'static str)],
+    ) -> Result<Self, String> {
         if extra.is_empty() {
             return Ok(base.clone());
         }
-        let mut defs: Vec<(&'static str, &'static str)> = base.entries.iter().map(|e| {
-            let path = BUILTIN
-                .iter()
-                .find(|(n, _)| *n == e.name)
-                .map(|(_, p)| *p)
-                .unwrap_or("");
-            (e.name, path)
-        }).collect();
+        let mut defs: Vec<(&'static str, &'static str)> = base
+            .entries
+            .iter()
+            .map(|e| {
+                let path = BUILTIN
+                    .iter()
+                    .find(|(n, _)| *n == e.name)
+                    .map(|(_, p)| *p)
+                    .unwrap_or("");
+                (e.name, path)
+            })
+            .collect();
         defs.extend_from_slice(extra);
         Self::from_paths(&defs)
     }
@@ -179,7 +188,9 @@ enum Cmd {
     Close,
 }
 
-fn next_num(tokens: &mut std::iter::Peekable<std::str::SplitWhitespace<'_>>) -> Result<f32, String> {
+fn next_num(
+    tokens: &mut std::iter::Peekable<std::str::SplitWhitespace<'_>>,
+) -> Result<f32, String> {
     tokens
         .next()
         .ok_or_else(|| "path ended mid-command".to_string())?
@@ -268,7 +279,30 @@ fn parse_path(src: &str) -> Result<Vec<Cmd>, String> {
                 pen = start;
                 Cmd::Close
             }
-            other => other,
+            Cmd::Cubic(x1, y1, x2, y2, x3, y3) => {
+                pen = (x3, y3);
+                Cmd::Cubic(x1, y1, x2, y2, x3, y3)
+            }
+            other => {
+                // Keep the pen in sync for the commands that end elsewhere, so a
+                // following H/V resolves against the real endpoint.
+                match &other {
+                    Cmd::Poly(pts) => {
+                        if let Some(&p) = pts.last() {
+                            pen = p;
+                        }
+                    }
+                    Cmd::Arc(cx, cy, r, _, a1) => {
+                        pen = (
+                            cx + r * a1.to_radians().cos(),
+                            cy + r * a1.to_radians().sin(),
+                        );
+                    }
+                    Cmd::Rect(x, y, w, h) => pen = (x + w, y + h),
+                    _ => {}
+                }
+                other
+            }
         };
         out.push(c);
     }
@@ -291,24 +325,34 @@ fn seg_dist(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-/// Signed distance (positive inside) to a point-in-polygon fill.
+/// Signed distance across every filled contour in one icon.
+///
+/// A single `P` contour behaves exactly like [`poly_sdf`]; multiple contours
+/// let one icon carry holes (the status shield's leaf cut-outs) without a
+/// second atlas cell or a second color.
 #[inline]
-fn poly_sdf(p: (f32, f32), pts: &[(f32, f32)]) -> f32 {
-    let mut inside = false;
+fn polys_sdf(p: (f32, f32), polys: &[&[(f32, f32)]]) -> f32 {
+    // Non-zero winding: outer contours and holes keep the orientation the
+    // tracer gave them, so a hole subtracts while a shape *inside* a hole
+    // (the status shield's leaf stroke) fills again. Even-odd would cancel
+    // that inner stroke against the outer ring.
+    let mut winding = 0i32;
     let mut best = f32::MAX;
-    let n = pts.len();
-    for i in 0..n {
-        let a = pts[i];
-        let b = pts[(i + 1) % n];
-        best = best.min(seg_dist(p, a, b));
-        if (a.1 > p.1) != (b.1 > p.1) {
-            let x = (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0;
-            if p.0 < x {
-                inside = !inside;
+    for pts in polys {
+        let n = pts.len();
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            best = best.min(seg_dist(p, a, b));
+            if (a.1 > p.1) != (b.1 > p.1) {
+                let x = (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0;
+                if p.0 < x {
+                    winding += if b.1 > a.1 { 1 } else { -1 };
+                }
             }
         }
     }
-    if inside {
+    if winding != 0 {
         best
     } else {
         -best
@@ -405,8 +449,8 @@ fn rasterize_icon(cmds: &[Cmd], pixels: &mut [u8], atlas_w: u32, cx0: u32, cy0: 
                 // the nearest segment wins, so take the max over segments.
                 sd = sd.max(half - seg_dist(p, *a, *b));
             }
-            for poly in &polys {
-                sd = sd.max(poly_sdf(p, poly));
+            if !polys.is_empty() {
+                sd = sd.max(polys_sdf(p, &polys));
             }
             // d is in design units; scale to atlas px so px_range stays in atlas px.
             let d_atlas = sd * scale;
@@ -422,10 +466,10 @@ fn rasterize_icon(cmds: &[Cmd], pixels: &mut [u8], atlas_w: u32, cx0: u32, cy0: 
 /// devices, people, commerce, editing.
 pub const BUILTIN: &[(&str, &str)] = &[
     // ── Navigation & arrows ─────────────────────────────────────────────
-    ("arrow-left", "M 15 5 L 8 12 L 15 19"),
-    ("arrow-right", "M 9 5 L 16 12 L 9 19"),
-    ("arrow-up", "M 5 15 L 12 8 L 19 15"),
-    ("arrow-down", "M 5 9 L 12 16 L 19 9"),
+    ("arrow-left", "M 20 12 H 5 M 12 5 L 5 12 L 12 19"),
+    ("arrow-right", "M 4 12 H 19 M 12 5 L 19 12 L 12 19"),
+    ("arrow-up", "M 12 20 V 5 M 5 12 L 12 5 L 19 12"),
+    ("arrow-down", "M 12 4 V 19 M 5 12 L 12 19 L 19 12"),
     ("arrow-up-left", "M 8 8 L 8 16 M 8 8 L 16 8"),
     ("arrow-up-right", "M 16 8 L 8 8 M 16 8 L 16 16"),
     ("arrow-down-left", "M 8 16 L 16 16 M 8 16 L 8 8"),
@@ -434,6 +478,7 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("chevron-right", "M 10 6 L 16 12 L 10 18"),
     ("chevron-up", "M 6 14 L 12 8 L 18 14"),
     ("chevron-down", "M 6 10 L 12 16 L 18 10"),
+    ("caret-down", "P 4 7 20 7 12 16"),
     ("chevrons-left", "M 12 6 L 6 12 L 12 18 M 19 6 L 13 12 L 19 18"),
     ("chevrons-right", "M 5 6 L 11 12 L 5 18 M 12 6 L 18 12 L 12 18"),
     ("chevrons-up", "M 6 12 L 12 6 L 18 12 M 6 19 L 12 13 L 18 19"),
@@ -472,6 +517,8 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("cut", "O 6 6 2 O 18 6 2 M 7.5 8 L 18 20 M 16.5 8 L 6 20"),
     ("crop", "M 6 2 V 18 H 22 M 2 6 H 18 V 22"),
     ("link", "O 9 12 3 O 15 12 3 M 10 12 H 14"),
+    ("paperclip", "M 16 5 V 19 C 16 22 8 22 8 19 V 5 C 8 2 13.5 2 13.5 5 V 17 C 13.5 19 11 19 11 17 V 8"),
+    ("diamond", "P 12 3 21 12 12 21 3 12"),
     ("zoom-in", "O 11 11 7 M 16 16 L 21 21 M 8 11 H 14 M 11 8 V 14"),
     ("zoom-out", "O 11 11 7 M 16 16 L 21 21 M 8 11 H 14"),
     ("maximize", "M 4 9 V 4 H 9 M 15 4 H 20 V 9 M 20 15 V 20 H 15 M 9 20 H 4 V 15"),
@@ -493,13 +540,20 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("lock", "R 5 11 14 10 M 8 11 V 7 A 12 7 4 180 360 V 11"),
     ("unlock", "R 5 11 14 10 M 8 11 V 7 A 12 7 4 180 270"),
     ("shield", "M 12 3 L 20 6 V 12 C 20 17 16 20 12 21 C 8 20 4 17 4 12 V 6 Z"),
+    // Traced from the Android status reference so the emulator chrome is
+    // pixel-aligned with the v1 captures (filled arcs, the leaf cut-out, and
+    // the charging bolt are all one SDF glyph each).
+    ("status-wifi", "P 11.42 16.18 10.39 16.95 10.01 18.50 11.16 20.04 12.58 20.17 13.74 19.14 13.87 17.47 13.09 16.44 P 5.37 12.71 5.89 13.99 6.53 14.38 8.08 14.25 10.91 13.22 13.09 13.22 15.92 14.25 17.47 14.38 18.24 13.87 18.63 12.96 18.37 11.94 17.60 11.29 13.22 10.13 8.98 10.39 6.40 11.29 P 1.00 8.20 1.39 9.49 2.42 10.13 7.30 7.95 11.81 7.18 16.70 7.95 21.07 10.13 21.97 10.01 23.00 8.85 22.74 7.69 20.68 6.15 13.99 3.83 10.01 3.83 5.63 4.99 2.42 6.66"),
+    ("status-shield", "P 11.13 1.00 4.64 3.22 3.37 4.17 3.06 10.50 4.17 15.88 5.91 18.73 9.23 21.73 11.45 23.00 12.71 23.00 17.46 19.52 19.99 15.56 20.94 11.45 20.94 4.80 19.52 3.22 14.14 1.32 P 6.22 4.96 7.81 5.12 7.96 8.28 9.39 10.65 13.66 13.66 14.93 15.40 14.93 18.09 12.71 20.63 10.34 19.99 7.65 17.46 6.06 14.93 5.27 11.92 5.27 5.75 P 11.76 3.06 12.87 3.06 18.41 5.12 18.88 5.75 18.88 11.76 18.25 14.45 17.46 15.40 16.99 15.24 16.19 13.35 11.29 9.55 10.18 7.96 9.86 5.12"),
+    ("status-bolt", "P 13.89 1.00 9.87 4.31 2.30 13.30 2.77 14.72 10.11 14.72 11.05 15.43 9.40 21.82 9.87 23.00 12.00 22.05 21.70 10.23 20.99 9.28 12.95 8.81 14.37 2.66"),
+    ("status-bolt-halo", "P 14.69 -0.64 11.88 -0.17 2.05 10.60 0.41 13.40 0.88 15.51 2.17 16.56 8.72 16.91 7.55 22.41 9.31 24.76 11.18 24.76 13.05 23.70 20.07 15.74 23.59 10.71 23.35 8.84 21.95 7.67 15.16 7.32 16.33 1.94 15.86 0.41"),
     ("shield-check", "M 12 3 L 20 6 V 12 C 20 17 16 20 12 21 C 8 20 4 17 4 12 V 6 Z M 8 12 L 11 15 L 16 9"),
     ("eye", "M 2 12 C 6 6 18 6 22 12 C 18 18 6 18 2 12 Z O 12 12 3"),
     ("eye-off", "M 2 12 C 6 6 18 6 22 12 C 18 18 6 18 2 12 Z M 4 4 L 20 20"),
     ("heart", "M 12 20 C 4 16 2 11 4 7 C 6 3 10 3 12 7 C 14 3 18 3 20 7 C 22 11 20 16 12 20 Z"),
     ("star", "P 12 3 14.7 9.2 21 9.8 16.2 14 17.6 20.4 12 17 6.4 20.4 7.8 14 3 9.8 9.3 9.2"),
     ("bookmark", "M 6 3 H 18 V 21 L 12 16 L 6 21 Z"),
-    ("sparkles", "P 10 3 11.6 7.4 16 9 11.6 10.6 10 15 8.4 10.6 4 9 8.4 7.4 P 18 13 18.9 15.1 21 16 18.9 16.9 18 19 17.1 16.9 15 16 17.1 15.1 P 6 16 6.7 17.6 8 18.3 6.7 19 6 20.6 5.3 19 4 18.3 5.3 17.6"),
+    ("sparkles", "P 9.28 -0.24 11.46 5.74 17.44 7.92 11.46 10.1 9.28 16.08 7.1 10.1 1.12 7.92 7.1 5.74 P 20.16 13.36 21.38 16.22 24.24 17.44 21.38 18.66 20.16 21.52 18.94 18.66 16.08 17.44 18.94 16.22 P 3.84 17.44 4.79 19.62 6.56 20.57 4.79 21.52 3.84 23.7 2.89 21.52 1.12 20.57 2.89 19.62"),
     ("zap", "P 13 2 4 14 11 14 10 22 19 10 12 10"),
     ("flame", "M 12 2 C 16 7 19 10 19 14 C 19 18 16 21 12 21 C 8 21 5 18 5 14 C 5 11 7 9 9 6 C 9 9 10 10 11 11 C 11 8 11 5 12 2 Z"),
     ("droplet", "M 12 3 C 8 8 5 11 5 15 C 5 19 8 21 12 21 C 16 21 19 19 19 15 C 19 11 16 8 12 3 Z"),
@@ -611,9 +665,9 @@ pub const BUILTIN: &[(&str, &str)] = &[
     ("loader", "A 12 12 9 20 300 M 12 3 V 6"),
 ];
 
-
 /// Debug helper: `cargo test -p sofuu-ui --lib dump_atlas -- --ignored --nocapture`
 /// writes the raw atlas to the temp dir so it can be eyeballed.
+
 #[cfg(test)]
 #[test]
 #[ignore = "writes a preview file for manual inspection"]
@@ -702,7 +756,3 @@ mod tests {
         assert!(IconAtlas::from_paths(&[("bad", "M 1")]).is_err());
     }
 }
-
-
-
-

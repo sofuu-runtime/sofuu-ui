@@ -4,7 +4,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::components::{fit_text, format_number};
-use crate::draw::{lerp_rgba8, scale_alpha, ClipRect, DrawList, QuadInstance, RibbonInstance, StrokeInstance};
+use crate::draw::{
+    lerp_rgba8, scale_alpha, ClipRect, DrawList, QuadInstance, RibbonInstance, StrokeInstance,
+};
 use crate::hit_test::{HitKind, InteractionState};
 use crate::layout::ComputedRect;
 use crate::spring::{SpringBank, SpringConfig};
@@ -107,7 +109,11 @@ pub fn measure_stat(data: &StatData, avail_w: f32) -> (f32, f32) {
     };
     let has_caption = data.caption.as_deref().is_some_and(|c| !c.is_empty());
     let pref_h = if avail_w < 190.0 {
-        if has_visual { 120.0 } else { 92.0 }
+        if has_visual {
+            120.0
+        } else {
+            92.0
+        }
     } else if has_visual && has_caption {
         154.0
     } else if has_visual || has_caption {
@@ -153,7 +159,12 @@ pub fn emit_stat(
     let last_seq_key = format!("stat_seq::{id}");
     let prev_seq = springs.get(&last_seq_key, "seq", data.update_seq as f32);
     let pulse_target = if (data.update_seq as f32 - prev_seq).abs() >= 0.5 {
-        springs.animate(&last_seq_key, "seq", data.update_seq as f32, SpringConfig::SNAPPY);
+        springs.animate(
+            &last_seq_key,
+            "seq",
+            data.update_seq as f32,
+            SpringConfig::SNAPPY,
+        );
         1.0
     } else {
         0.0
@@ -190,7 +201,12 @@ pub fn emit_stat(
         color_bottom: bg_bot,
         border_color: border_col,
         shadow_color: shadow_col,
-        params: [data.border_width, data.shadow_blur, data.shadow_offset_y, 1.0],
+        params: [
+            data.border_width,
+            data.shadow_blur,
+            data.shadow_offset_y,
+            1.0,
+        ],
         clip_id: 0,
         _pad: [0; 3],
     });
@@ -372,7 +388,16 @@ pub fn emit_stat(
         StatVariant::Sparkline => {
             if !data.sparkline.is_empty() && visual_avail_h >= 18.0 {
                 let spark_h = max_spark_h;
-                emit_sparkline(&data.sparkline, ix, cursor_y, iw, spark_h, tone_col, theme, dl);
+                emit_sparkline(
+                    &data.sparkline,
+                    ix,
+                    cursor_y,
+                    iw,
+                    spark_h,
+                    tone_col,
+                    theme,
+                    dl,
+                );
                 cursor_y += spark_h + 6.0;
             }
         }
@@ -602,6 +627,24 @@ fn emit_range_bar(
     let lo_txt = format!("{}{}{}", prefix, format_number(lo, precision), suffix);
     let hi_txt = format!("{}{}{}", prefix, format_number(hi, precision), suffix);
     let (hw, _) = atlas.measure(&hi_txt, 10.5, false);
-    atlas.layout_dl(&lo_txt, x, track_y + 11.0, 10.5, theme.text_muted, false, None, dl);
-    atlas.layout_dl(&hi_txt, x + w - hw, track_y + 11.0, 10.5, theme.text_muted, false, None, dl);
+    atlas.layout_dl(
+        &lo_txt,
+        x,
+        track_y + 11.0,
+        10.5,
+        theme.text_muted,
+        false,
+        None,
+        dl,
+    );
+    atlas.layout_dl(
+        &hi_txt,
+        x + w - hw,
+        track_y + 11.0,
+        10.5,
+        theme.text_muted,
+        false,
+        None,
+        dl,
+    );
 }

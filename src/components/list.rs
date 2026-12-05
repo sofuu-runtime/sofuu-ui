@@ -57,7 +57,11 @@ mod tests {
 
     #[test]
     fn total_height_mixes_explicit_and_estimated_rows() {
-        let d = data(vec![item("a", Some(10.0)), item("b", None), item("c", Some(30.0))]);
+        let d = data(vec![
+            item("a", Some(10.0)),
+            item("b", None),
+            item("c", Some(30.0)),
+        ]);
         assert!((total_height(&d) - (10.0 + 2.0 + 50.0 + 2.0 + 30.0)).abs() < 0.001);
         assert!((max_scroll(&d, 40.0) - 54.0).abs() < 0.001);
         assert_eq!(max_scroll(&d, 200.0), 0.0);

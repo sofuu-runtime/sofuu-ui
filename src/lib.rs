@@ -9,6 +9,7 @@ pub mod audit;
 pub mod auto_compose;
 pub mod compiler;
 pub mod components;
+pub mod design;
 pub mod draw;
 pub mod fx;
 pub mod hit_test;

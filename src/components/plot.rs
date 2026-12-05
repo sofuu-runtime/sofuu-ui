@@ -243,7 +243,12 @@ pub fn emit_plot(
         color_bottom: theme.surface_1,
         border_color: outer_border,
         shadow_color: outer_shadow,
-        params: [data.border_width, data.shadow_blur, data.shadow_offset_y, 1.0],
+        params: [
+            data.border_width,
+            data.shadow_blur,
+            data.shadow_offset_y,
+            1.0,
+        ],
         clip_id: 0,
         _pad: [0; 3],
     });
@@ -329,8 +334,23 @@ pub fn emit_plot(
         if show_legend {
             let legend_same_row = rect.w >= 460.0 || !has_title;
             let ly = if legend_same_row { iy } else { iy + 24.0 };
-            header_h = if !legend_same_row { 46.0 } else { header_h.max(24.0) };
-            emit_legend_chips(id, primary_series, ix, ly, iw, legend_same_row, theme, atlas, interaction, dl);
+            header_h = if !legend_same_row {
+                46.0
+            } else {
+                header_h.max(24.0)
+            };
+            emit_legend_chips(
+                id,
+                primary_series,
+                ix,
+                ly,
+                iw,
+                legend_same_row,
+                theme,
+                atlas,
+                interaction,
+                dl,
+            );
         }
         header_h += 6.0;
     }
@@ -338,7 +358,14 @@ pub fn emit_plot(
     // Compute global X bounds across all visible series in all panes
     let Some((full_x_min, full_x_max, x_labels)) = compute_global_x_bounds(panes) else {
         let cy = iy + header_h + (ih - header_h) * 0.5;
-        dl.push_stroke(StrokeInstance::solid([ix, cy], [ix + iw, cy], 1.0, 0.75, theme.border, 0));
+        dl.push_stroke(StrokeInstance::solid(
+            [ix, cy],
+            [ix + iw, cy],
+            1.0,
+            0.75,
+            theme.border,
+            0,
+        ));
         let empty_msg = data.empty_text.as_deref().unwrap_or("No data");
         let msg = fit_text(atlas, empty_msg, 12.5, false, iw);
         let (mw, mh) = atlas.measure(&msg, 12.5, false);
@@ -356,9 +383,7 @@ pub fn emit_plot(
         return;
     };
 
-    let [vf0, vf1] = data
-        .view_range
-        .unwrap_or([0.0, 1.0]);
+    let [vf0, vf1] = data.view_range.unwrap_or([0.0, 1.0]);
     let vf0 = vf0.clamp(0.0, 0.96);
     let vf1 = vf1.clamp(vf0 + 0.04, 1.0);
     let full_x_span = (full_x_max - full_x_min).max(1e-9);
@@ -369,7 +394,8 @@ pub fn emit_plot(
     let mut max_gutter = 46.0f32;
     let x_axis_h = if rect.h >= 150.0 { 26.0 } else { 0.0 };
     let pane_gap = if panes.len() > 1 { 6.0 } else { 0.0 };
-    let panes_avail_h = (ih - header_h - x_axis_h - pane_gap * (panes.len().saturating_sub(1)) as f32).max(40.0);
+    let panes_avail_h =
+        (ih - header_h - x_axis_h - pane_gap * (panes.len().saturating_sub(1)) as f32).max(40.0);
     let weight_sum: f32 = panes.iter().map(|p| p.height_weight.max(0.1)).sum();
 
     // Hover state & snapped crosshair X
@@ -410,12 +436,22 @@ pub fn emit_plot(
         let y_min = if pane.stacked_percent {
             0.0
         } else {
-            springs.animate(&spring_ns, &format!("p{p_idx}_ymin"), t_ymin, SpringConfig::UI_DEFAULT) as f64
+            springs.animate(
+                &spring_ns,
+                &format!("p{p_idx}_ymin"),
+                t_ymin,
+                SpringConfig::UI_DEFAULT,
+            ) as f64
         };
         let y_max = if pane.stacked_percent {
             100.0
         } else {
-            springs.animate(&spring_ns, &format!("p{p_idx}_ymax"), t_ymax, SpringConfig::UI_DEFAULT) as f64
+            springs.animate(
+                &spring_ns,
+                &format!("p{p_idx}_ymax"),
+                t_ymax,
+                SpringConfig::UI_DEFAULT,
+            ) as f64
         };
         let y_range = (y_max - y_min).max(1e-6);
 
@@ -476,7 +512,11 @@ pub fn emit_plot(
 
     // Determine hovered X value cleanly once across all panes
     let hovered_x_val = hover_pt.and_then(|[hx, hy]| {
-        if hx >= plot_x && hx <= plot_x + plot_w && hy >= all_panes_rect.y && hy <= all_panes_rect.y + all_panes_rect.h {
+        if hx >= plot_x
+            && hx <= plot_x + plot_w
+            && hy >= all_panes_rect.y
+            && hy <= all_panes_rect.y + all_panes_rect.h
+        {
             Some(view_x_min + (((hx - draw_x) / draw_w).clamp(0.0, 1.0) as f64) * view_x_span)
         } else {
             None
@@ -521,7 +561,12 @@ pub fn emit_plot(
             _pad: [0; 3],
         });
 
-        let draw_y = pl.y + (if data.readout_mode == ReadoutMode::HeaderBar { 26.0 } else { 12.0 });
+        let draw_y = pl.y
+            + (if data.readout_mode == ReadoutMode::HeaderBar {
+                26.0
+            } else {
+                12.0
+            });
         let draw_h = (pl.y + pl.h - 14.0 - draw_y).max(16.0);
         let y_range = (pl.y_max - pl.y_min).max(1e-6);
         let to_px_y = |yv: f64| -> f32 {
@@ -529,7 +574,12 @@ pub fn emit_plot(
         };
 
         // 2. Horizontal + vertical subtle gridlines (inside pane, behind all chart geometry)
-        dl.push_clip(ClipRect::new(pane_rect.x, pane_rect.y, pane_rect.w, pane_rect.h));
+        dl.push_clip(ClipRect::new(
+            pane_rect.x,
+            pane_rect.y,
+            pane_rect.w,
+            pane_rect.h,
+        ));
         if data.show_grid {
             let grid_col = scale_alpha(theme.border, 0.45);
             for &(gx, _) in &x_grid_xs {
@@ -602,7 +652,9 @@ pub fn emit_plot(
             if !s.visible {
                 continue;
             }
-            let col = s.color.unwrap_or_else(|| palette_color(theme, s_idx + p_idx));
+            let col = s
+                .color
+                .unwrap_or_else(|| palette_color(theme, s_idx + p_idx));
             match s.kind {
                 PlotSeriesKind::Area => {
                     emit_area_ribbon(
@@ -618,7 +670,9 @@ pub fn emit_plot(
                     );
                 }
                 PlotSeriesKind::Band => {
-                    let col_b = s.secondary_color.unwrap_or_else(|| palette_color(theme, s_idx + 1));
+                    let col_b = s
+                        .secondary_color
+                        .unwrap_or_else(|| palette_color(theme, s_idx + 1));
                     emit_band_ribbon(
                         &s.points,
                         view_x_min,
@@ -641,13 +695,20 @@ pub fn emit_plot(
             if !s.visible {
                 continue;
             }
-            let col = s.color.unwrap_or_else(|| palette_color(theme, s_idx + p_idx));
+            let col = s
+                .color
+                .unwrap_or_else(|| palette_color(theme, s_idx + p_idx));
             match s.kind {
                 PlotSeriesKind::Histogram => {
-                    emit_histogram(&s.points, view_x_min, view_x_max, draw_w, draw_y, draw_h, &to_px_x, &to_px_y, col, theme, dl);
+                    emit_histogram(
+                        &s.points, view_x_min, view_x_max, draw_w, draw_y, draw_h, &to_px_x,
+                        &to_px_y, col, theme, dl,
+                    );
                 }
                 PlotSeriesKind::Candles => {
-                    emit_candles(&s.candles, view_x_min, view_x_max, draw_w, &to_px_x, &to_px_y, theme, dl);
+                    emit_candles(
+                        &s.candles, view_x_min, view_x_max, draw_w, &to_px_x, &to_px_y, theme, dl,
+                    );
                 }
                 PlotSeriesKind::Line | PlotSeriesKind::Area => {
                     emit_line_stroke(
@@ -664,16 +725,31 @@ pub fn emit_plot(
                     );
                 }
                 PlotSeriesKind::Band => {
-                    emit_line_stroke(&s.points, view_x_min, view_x_max, draw_w, &to_px_x, &to_px_y, col, 1.5, false, dl);
+                    emit_line_stroke(
+                        &s.points, view_x_min, view_x_max, draw_w, &to_px_x, &to_px_y, col, 1.5,
+                        false, dl,
+                    );
                     // Secondary y2 stroke
                     let pts_y2: Vec<PlotPoint> = s
                         .points
                         .iter()
-                        .filter_map(|p| p.y2.map(|v| PlotPoint { x: p.x, y: v, y2: None, label: p.label.clone() }))
+                        .filter_map(|p| {
+                            p.y2.map(|v| PlotPoint {
+                                x: p.x,
+                                y: v,
+                                y2: None,
+                                label: p.label.clone(),
+                            })
+                        })
                         .collect();
                     if !pts_y2.is_empty() {
-                        let col_b = s.secondary_color.unwrap_or_else(|| palette_color(theme, s_idx + 1));
-                        emit_line_stroke(&pts_y2, view_x_min, view_x_max, draw_w, &to_px_x, &to_px_y, col_b, 1.5, false, dl);
+                        let col_b = s
+                            .secondary_color
+                            .unwrap_or_else(|| palette_color(theme, s_idx + 1));
+                        emit_line_stroke(
+                            &pts_y2, view_x_min, view_x_max, draw_w, &to_px_x, &to_px_y, col_b,
+                            1.5, false, dl,
+                        );
                     }
                 }
                 PlotSeriesKind::StackedArea => {}
@@ -702,7 +778,8 @@ pub fn emit_plot(
 
         // Draw snapped data point dot & horizontal crosshair inside this pane when hovered
         if let Some(target_x) = hovered_x_val {
-            let snap_x = compute_pane_snap_x(pl.pane, target_x, &to_px_x).unwrap_or_else(|| to_px_x(target_x));
+            let snap_x = compute_pane_snap_x(pl.pane, target_x, &to_px_x)
+                .unwrap_or_else(|| to_px_x(target_x));
             if hovered_snap_x.is_none() {
                 hovered_snap_x = Some(snap_x);
                 hovered_snap_lbl = Some(resolve_x_label(&x_labels, target_x));
@@ -736,7 +813,9 @@ pub fn emit_plot(
                 if !s.visible || s.kind == PlotSeriesKind::StackedArea {
                     continue;
                 }
-                let col = s.color.unwrap_or_else(|| palette_color(theme, s_idx + p_idx));
+                let col = s
+                    .color
+                    .unwrap_or_else(|| palette_color(theme, s_idx + p_idx));
                 if let Some(c) = nearest_candle(&s.candles, target_x) {
                     let cy = to_px_y(c.close);
                     dl.push_quad(QuadInstance {
@@ -1006,7 +1085,17 @@ pub fn emit_plot(
                 clip_id: 0,
                 _pad: [0; 3],
             });
-            atlas.layout_centered(&slbl, px, axis_y, pw, axis_h, 10.5, theme.text_primary, false, dl);
+            atlas.layout_centered(
+                &slbl,
+                px,
+                axis_y,
+                pw,
+                axis_h,
+                10.5,
+                theme.text_primary,
+                false,
+                dl,
+            );
         }
     }
 
@@ -1039,7 +1128,13 @@ fn emit_legend_chips(
             break;
         }
         total_w += cw + 6.0;
-        chips.push((idx, name, cw, s.color.unwrap_or_else(|| palette_color(theme, idx)), s.visible));
+        chips.push((
+            idx,
+            name,
+            cw,
+            s.color.unwrap_or_else(|| palette_color(theme, idx)),
+            s.visible,
+        ));
     }
 
     let mut cx = if right_aligned {
@@ -1069,8 +1164,16 @@ fn emit_legend_chips(
         dl.push_quad(QuadInstance {
             rect: [cx, y, cw, 22.0],
             radii: [6.0; 4],
-            color_top: if hovered { theme.surface_3 } else { theme.surface_2 },
-            color_bottom: if hovered { theme.surface_3 } else { theme.surface_2 },
+            color_top: if hovered {
+                theme.surface_3
+            } else {
+                theme.surface_2
+            },
+            color_bottom: if hovered {
+                theme.surface_3
+            } else {
+                theme.surface_2
+            },
             border_color: 0,
             shadow_color: 0,
             params: [0.0, 0.0, 0.0, if vis { 1.0 } else { 0.45 }],
@@ -1095,7 +1198,11 @@ fn emit_legend_chips(
             (cw - 20.0).max(8.0),
             22.0,
             11.0,
-            if vis { theme.text_primary } else { theme.text_muted },
+            if vis {
+                theme.text_primary
+            } else {
+                theme.text_muted
+            },
             false,
             dl,
         );
@@ -1160,7 +1267,11 @@ fn emit_band_ribbon(
         let y1a = to_px_y(p1.y);
         let y0b = p0.y2.map(to_px_y).unwrap_or(base_y);
         let y1b = p1.y2.map(to_px_y).unwrap_or(base_y);
-        let tint = if p1.y >= p1.y2.unwrap_or(0.0) { color_a } else { color_b };
+        let tint = if p1.y >= p1.y2.unwrap_or(0.0) {
+            color_a
+        } else {
+            color_b
+        };
         dl.push_ribbon(RibbonInstance {
             x0,
             y0_top: y0a,
@@ -1218,7 +1329,9 @@ fn emit_stacked_areas(
         let col = s.color.unwrap_or_else(|| palette_color(theme, s_idx));
         let mut next_top_y = Vec::with_capacity(n_pts);
         for (i, bp) in base_pts.iter().enumerate() {
-            let raw = nearest_point(&s.points, bp.x).map(|p| p.y.max(0.0)).unwrap_or(0.0);
+            let raw = nearest_point(&s.points, bp.x)
+                .map(|p| p.y.max(0.0))
+                .unwrap_or(0.0);
             let add = if percent_mode {
                 (raw / totals[i]) * 100.0
             } else {
@@ -1282,7 +1395,9 @@ fn emit_line_stroke(
     }
     for win in pts.windows(2) {
         if dashed {
-            dl.push_stroke(StrokeInstance::dashed(win[0], win[1], width, 0.85, 5.0, 3.5, color, 0));
+            dl.push_stroke(StrokeInstance::dashed(
+                win[0], win[1], width, 0.85, 5.0, 3.5, color, 0,
+            ));
         } else {
             dl.push_stroke(StrokeInstance::solid(win[0], win[1], width, 0.85, color, 0));
         }
@@ -1354,7 +1469,14 @@ fn emit_candles(
         let col = if bull { theme.ok } else { theme.danger };
         let wick_col = lerp_rgba8(col, theme.text_secondary, 0.15);
 
-        dl.push_stroke(StrokeInstance::solid([cx, yh], [cx, yl], 1.1, 0.55, wick_col, 0));
+        dl.push_stroke(StrokeInstance::solid(
+            [cx, yh],
+            [cx, yl],
+            1.1,
+            0.55,
+            wick_col,
+            0,
+        ));
 
         let top = yo.min(yc);
         let h = (yo - yc).abs().max(1.8);
@@ -1399,7 +1521,8 @@ fn emit_histogram(
         let cx = to_px_x(p.x);
         let py = to_px_y(p.y).min(base_y);
         let h = (base_y - py).max(1.5);
-        let bar_col = if p.y2.is_some_and(|prev| p.y >= prev) || (idx > 0 && p.y >= vis[idx - 1].y) {
+        let bar_col = if p.y2.is_some_and(|prev| p.y >= prev) || (idx > 0 && p.y >= vis[idx - 1].y)
+        {
             theme.ok
         } else if idx > 0 && p.y < vis[idx - 1].y {
             theme.danger
@@ -1478,7 +1601,9 @@ fn collect_pane_readout(
         if !s.visible {
             continue;
         }
-        let col = s.color.unwrap_or_else(|| palette_color(theme, s_idx + pane_idx));
+        let col = s
+            .color
+            .unwrap_or_else(|| palette_color(theme, s_idx + pane_idx));
         match s.kind {
             PlotSeriesKind::Candles => {
                 let c = match hovered_x {
@@ -1491,7 +1616,11 @@ fn collect_pane_readout(
                     } else {
                         0.0
                     };
-                    let tone_col = if c.close >= c.open { theme.ok } else { theme.danger };
+                    let tone_col = if c.close >= c.open {
+                        theme.ok
+                    } else {
+                        theme.danger
+                    };
                     out.push((
                         format!(
                             "{}: O {} H {} L {} C {} ({:+.2}%)",
@@ -1512,12 +1641,16 @@ fn collect_pane_readout(
                     None => s.points.last(),
                 };
                 if let Some(p) = p {
-                    let y2s = p
-                        .y2
-                        .map(|v| format!(" / {}", format_number(v, pane.y_precision)))
-                        .unwrap_or_default();
+                    let y2s =
+                        p.y2.map(|v| format!(" / {}", format_number(v, pane.y_precision)))
+                            .unwrap_or_default();
                     out.push((
-                        format!("{}: {}{}", s.name, format_number(p.y, pane.y_precision), y2s),
+                        format!(
+                            "{}: {}{}",
+                            s.name,
+                            format_number(p.y, pane.y_precision),
+                            y2s
+                        ),
                         col,
                     ));
                 }
@@ -1545,7 +1678,11 @@ fn collect_pane_readout(
     out
 }
 
-fn compute_pane_snap_x(pane: &PlotPane, target_x: f64, to_px_x: &dyn Fn(f64) -> f32) -> Option<f32> {
+fn compute_pane_snap_x(
+    pane: &PlotPane,
+    target_x: f64,
+    to_px_x: &dyn Fn(f64) -> f32,
+) -> Option<f32> {
     for s in &pane.series {
         if !s.visible {
             continue;
@@ -1641,7 +1778,9 @@ fn compute_pane_y_bounds(pane: &PlotPane, x_min: f64, x_max: f64) -> (f64, f64) 
             if p.x >= x_min - 1e-6 && p.x <= x_max + 1e-6 {
                 let mut sum = 0.0;
                 for s in &stacked {
-                    sum += nearest_point(&s.points, p.x).map(|pt| pt.y.max(0.0)).unwrap_or(0.0);
+                    sum += nearest_point(&s.points, p.x)
+                        .map(|pt| pt.y.max(0.0))
+                        .unwrap_or(0.0);
                 }
                 y_min = y_min.min(0.0);
                 y_max = y_max.max(sum);
@@ -1666,7 +1805,8 @@ fn compute_pane_y_bounds(pane: &PlotPane, x_min: f64, x_max: f64) -> (f64, f64) 
             }
         }
         for c in &s.candles {
-            if c.x >= x_min - 1e-6 && c.x <= x_max + 1e-6 && c.low.is_finite() && c.high.is_finite() {
+            if c.x >= x_min - 1e-6 && c.x <= x_max + 1e-6 && c.low.is_finite() && c.high.is_finite()
+            {
                 y_min = y_min.min(c.low);
                 y_max = y_max.max(c.high);
             }
@@ -1767,9 +1907,15 @@ fn primary_pane_color(pane: &PlotPane, theme: &Theme, pane_idx: usize) -> u32 {
             continue;
         }
         if let Some(c) = s.candles.last() {
-            return if c.close >= c.open { theme.ok } else { theme.danger };
+            return if c.close >= c.open {
+                theme.ok
+            } else {
+                theme.danger
+            };
         }
-        return s.color.unwrap_or_else(|| palette_color(theme, idx + pane_idx));
+        return s
+            .color
+            .unwrap_or_else(|| palette_color(theme, idx + pane_idx));
     }
     theme.accent
 }

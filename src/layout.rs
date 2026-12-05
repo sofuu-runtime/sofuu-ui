@@ -12,9 +12,7 @@ use crate::components::graph::measure_graph;
 use crate::components::plot::measure_plot;
 use crate::components::stat::measure_stat;
 use crate::components::table::measure_table;
-use crate::ir::{
-    Align, Axis, Insets, ListViewData, Node, NodeKind, RichTextData, SizeSpec,
-};
+use crate::ir::{Align, Axis, Insets, ListViewData, Node, NodeKind, RichTextData, SizeSpec};
 use crate::text::{FontFamily, GlyphAtlas, RichSpan, TextStyle};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -84,7 +82,9 @@ impl LayoutMap {
     /// Cached measured row height for a virtualized list item.
     #[inline]
     pub fn item_height(&self, list_id: &str, item_id: &str) -> Option<f32> {
-        self.item_heights.get(&format!("{list_id}::{item_id}")).copied()
+        self.item_heights
+            .get(&format!("{list_id}::{item_id}"))
+            .copied()
     }
 
     /// Test-only injection of a rectangle for intentionally malformed layout
@@ -136,7 +136,8 @@ impl LayoutMap {
             return;
         }
         self.scrolls.clear();
-        self.scrolls.extend(scrolls.iter().map(|(k, v)| (k.clone(), *v)));
+        self.scrolls
+            .extend(scrolls.iter().map(|(k, v)| (k.clone(), *v)));
         self.extra_insets = extra_insets;
         let y0 = top_inset.max(0.0);
         let h0 = (viewport[1] - y0).max(0.0);
@@ -167,9 +168,23 @@ impl LayoutMap {
                 size,
                 mono,
                 wrap,
+                weight,
+                family,
                 ..
             } => {
-                let (tw, th) = atlas.measure(content, *size, *mono);
+                // Measure the face the text will actually be drawn with: a
+                // family/weight override changes glyph advances, and measuring
+                // with the default face under-reports wide or bold runs.
+                let style = TextStyle::new(
+                    *size,
+                    family.unwrap_or(if *mono {
+                        FontFamily::Mono
+                    } else {
+                        FontFamily::Sans
+                    }),
+                    crate::text::snap_weight(*weight),
+                );
+                let (tw, th) = atlas.measure_styled(content, style);
                 if *wrap && inner_avail_w > 1.0 && tw > inner_avail_w {
                     let approx_lines = (tw / inner_avail_w).ceil().max(1.0);
                     (inner_avail_w, approx_lines * (*size * 1.35))
@@ -272,7 +287,11 @@ impl LayoutMap {
                 (s, s)
             }
             NodeKind::Image { .. } => {
-                let w = if inner_avail_w > 1.0 { inner_avail_w } else { 64.0 };
+                let w = if inner_avail_w > 1.0 {
+                    inner_avail_w
+                } else {
+                    64.0
+                };
                 (w, w)
             }
             NodeKind::Stack {
@@ -307,7 +326,13 @@ impl LayoutMap {
                 let pad = self.safe_padding(*insets, *keyboard_avoidance, *keyboard_height);
                 let (cw, ch) = child
                     .as_ref()
-                    .map(|c| self.measure_intrinsic(c, (inner_avail_w - pad.horizontal()).max(0.0), atlas))
+                    .map(|c| {
+                        self.measure_intrinsic(
+                            c,
+                            (inner_avail_w - pad.horizontal()).max(0.0),
+                            atlas,
+                        )
+                    })
                     .unwrap_or((0.0, 0.0));
                 (cw + pad.horizontal(), ch + pad.vertical())
             }
@@ -326,7 +351,10 @@ impl LayoutMap {
             NodeKind::TextArea(data) => {
                 let rows = data.rows.max(1) as f32;
                 let (tw, _) = atlas.measure(&data.placeholder, 12.5, false);
-                ((tw + 28.0).clamp(180.0, inner_avail_w.max(180.0)), (rows * 20.0 + 18.0).max(44.0))
+                (
+                    (tw + 28.0).clamp(180.0, inner_avail_w.max(180.0)),
+                    (rows * 20.0 + 18.0).max(44.0),
+                )
             }
             NodeKind::Slider(data) => {
                 let label_h = data
@@ -403,14 +431,55 @@ impl LayoutMap {
                             (max_w, sum_h)
                         }
                         Axis::Row => {
+                            // A fill child only wraps at its resolved share of the
+                            // row, not at the full row width. Measure fixed/auto
+                            // children first, then split the remainder by weight and
+                            // measure each fill child at the width it will actually
+                            // receive. Without this, a title that fits at 353px but
+                            // wraps at 267px reports a height the final layout cannot
+                            // honour and siblings overlap.
                             let mut sum_w = gaps;
                             let mut max_h = 0.0f32;
-                            let per_w =
-                                ((inner_avail_w - gaps) / visible_children.len() as f32).max(0.0);
-                            for c in visible_children {
-                                let (mw, mh) = self.measure_intrinsic(c, per_w, atlas);
-                                sum_w += mw;
-                                max_h = max_h.max(mh);
+                            let mut px_sum = 0.0f32;
+                            let mut auto_sum = 0.0f32;
+                            let mut fill_sum = 0.0f32;
+                            let mut measured: Vec<Option<(f32, f32)>> =
+                                Vec::with_capacity(visible_children.len());
+                            for c in &visible_children {
+                                match c.width {
+                                    SizeSpec::Px(px) => {
+                                        px_sum += px.max(c.min_width);
+                                        measured.push(None);
+                                    }
+                                    SizeSpec::Fill(weight) => {
+                                        fill_sum += weight.max(0.0);
+                                        measured.push(None);
+                                    }
+                                    SizeSpec::Auto => {
+                                        let (mw, mh) =
+                                            self.measure_intrinsic(c, inner_avail_w, atlas);
+                                        auto_sum += mw;
+                                        sum_w += mw;
+                                        max_h = max_h.max(mh);
+                                        measured.push(Some((mw, mh)));
+                                    }
+                                }
+                            }
+                            let remaining = (inner_avail_w - gaps - px_sum - auto_sum).max(0.0);
+                            for (i, c) in visible_children.iter().enumerate() {
+                                let w = match c.width {
+                                    SizeSpec::Px(px) => px.max(c.min_width),
+                                    SizeSpec::Fill(weight) if fill_sum > 0.0 => {
+                                        remaining * (weight.max(0.0) / fill_sum)
+                                    }
+                                    SizeSpec::Fill(_) => 0.0,
+                                    SizeSpec::Auto => measured[i].map(|m| m.0).unwrap_or(0.0),
+                                };
+                                if !matches!(c.width, SizeSpec::Auto) {
+                                    sum_w += w;
+                                    let (_, mh) = self.measure_intrinsic(c, w.max(0.0), atlas);
+                                    max_h = max_h.max(mh);
+                                }
                             }
                             (sum_w, max_h)
                         }
@@ -427,9 +496,9 @@ impl LayoutMap {
                 let visible: Vec<&Node> = children.iter().filter(|c| c.visible).collect();
                 let cols =
                     resolve_grid_cols(*columns, *min_col_width, *gap, inner_avail_w, visible.len());
-                let col_w =
-                    ((inner_avail_w - *gap * (cols.saturating_sub(1)) as f32) / cols as f32)
-                        .max(0.0);
+                let col_w = ((inner_avail_w - *gap * (cols.saturating_sub(1)) as f32)
+                    / cols as f32)
+                    .max(0.0);
                 let mut total_h = 0.0f32;
                 let mut row_idx = 0usize;
                 for row in visible.chunks(cols) {
@@ -491,7 +560,12 @@ impl LayoutMap {
     }
 
     /// Node insets plus engine-level safe-area insets and the soft keyboard.
-    fn safe_padding(&self, insets: Insets, keyboard_avoidance: bool, keyboard_height: f32) -> Insets {
+    fn safe_padding(
+        &self,
+        insets: Insets,
+        keyboard_avoidance: bool,
+        keyboard_height: f32,
+    ) -> Insets {
         let mut p = Insets {
             top: insets.top + self.extra_insets.top,
             right: insets.right + self.extra_insets.right,
@@ -568,6 +642,10 @@ impl LayoutMap {
         if !node.visible {
             return;
         }
+        // Design-mode translation is post-layout: the node and its whole
+        // subtree shift, while the parent's flex/grid cursor is unaffected.
+        let x = x + node.design_offset[0];
+        let y = y + node.design_offset[1];
         let ix = x + node.padding.left;
         let iy = y + node.padding.top;
         let iw = (w - node.padding.horizontal()).max(0.0);
@@ -608,16 +686,7 @@ impl LayoutMap {
                 let effective = resolve_axis(*axis, *fold_width, w);
                 folded = *axis == Axis::Row && effective == Axis::Column;
                 content_h = self.place_flex(
-                    children,
-                    effective,
-                    *align,
-                    *gap,
-                    ix,
-                    iy,
-                    iw,
-                    ih,
-                    path_hash,
-                    atlas,
+                    children, effective, *align, *gap, ix, iy, iw, ih, path_hash, atlas,
                 ) + node.padding.vertical();
             }
             NodeKind::Grid {
@@ -751,9 +820,7 @@ impl LayoutMap {
                     content_h = pad.vertical() + chh;
                 }
             }
-            NodeKind::Overlay {
-                align, child, ..
-            } => {
+            NodeKind::Overlay { align, child, .. } => {
                 if let Some(c) = child {
                     let (mw, mh) = self.measure_intrinsic(c, iw, atlas);
                     let cw = mw.min(iw).max(c.min_width);
@@ -823,9 +890,7 @@ impl LayoutMap {
                 }
                 content_h = ih;
             }
-            NodeKind::Draggable {
-                offset, child, ..
-            } => {
+            NodeKind::Draggable { offset, child, .. } => {
                 if let Some(c) = child {
                     let ch_hash = child_path_hash(path_hash, 0, &c.id);
                     self.place_node(c, ix + offset[0], iy + offset[1], iw, ih, ch_hash, atlas);
@@ -962,7 +1027,9 @@ impl LayoutMap {
                 Axis::Column => child.height,
             };
             let main_size = match main_spec {
-                SizeSpec::Fill(weight) if fill_sum > 0.0 => remaining * (weight.max(0.0) / fill_sum),
+                SizeSpec::Fill(weight) if fill_sum > 0.0 => {
+                    remaining * (weight.max(0.0) / fill_sum)
+                }
                 SizeSpec::Fill(_) => 0.0,
                 SizeSpec::Px(px) => px,
                 SizeSpec::Auto => match axis {
@@ -973,12 +1040,21 @@ impl LayoutMap {
 
             let (cx, cy, cw, ch) = match axis {
                 Axis::Row => {
+                    let auto_h = if matches!(child.height, SizeSpec::Auto)
+                        && !matches!(align, Align::Stretch)
+                    {
+                        // Resolve the intrinsic height against the width the child
+                        // actually gets; `mw`/`mh` were measured at the full row.
+                        self.measure_intrinsic(child, main_size.max(0.0), atlas).1
+                    } else {
+                        mh
+                    };
                     let cross_size = match child.height {
                         SizeSpec::Px(px) => px,
                         SizeSpec::Fill(_) => ih,
                         SizeSpec::Auto => match align {
                             Align::Stretch => ih,
-                            _ => mh.min(ih),
+                            _ => auto_h.min(ih),
                         },
                     };
                     let cy = match align {
@@ -1151,8 +1227,10 @@ mod tests {
                 interactive: false,
                 style: None,
                 children: vec![
-                    Node::new("left", NodeKind::Spacer).with_size(SizeSpec::Fill(1.0), SizeSpec::Px(100.0)),
-                    Node::new("right", NodeKind::Spacer).with_size(SizeSpec::Fill(1.0), SizeSpec::Px(100.0)),
+                    Node::new("left", NodeKind::Spacer)
+                        .with_size(SizeSpec::Fill(1.0), SizeSpec::Px(100.0)),
+                    Node::new("right", NodeKind::Spacer)
+                        .with_size(SizeSpec::Fill(1.0), SizeSpec::Px(100.0)),
                 ],
             },
         )

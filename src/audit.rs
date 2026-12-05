@@ -198,6 +198,10 @@ pub struct AuditReport {
     /// by the capture layer; empty when the audit ran without a PNG.
     #[serde(default)]
     pub renderer: String,
+    /// Requested renderer (`auto`, `metal`, `egl`, `wgl`, `vulkan`, `software`).
+    /// Filled by the capture layer so a fallback is visible in the artifact.
+    #[serde(default)]
+    pub renderer_requested: String,
     #[serde(default)]
     pub perf: AuditPerf,
     #[serde(default)]
@@ -267,7 +271,12 @@ impl Rect {
     }
 
     fn as_array(self) -> [f32; 4] {
-        [round2(self.x), round2(self.y), round2(self.w), round2(self.h)]
+        [
+            round2(self.x),
+            round2(self.y),
+            round2(self.w),
+            round2(self.h),
+        ]
     }
 }
 
@@ -321,13 +330,7 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn walk(
-        &mut self,
-        node: &Node,
-        path_hash: u64,
-        clip: Option<(Rect, ClipKind)>,
-        scroll_y: f32,
-    ) {
+    fn walk(&mut self, node: &Node, path_hash: u64, clip: Option<(Rect, ClipKind)>, scroll_y: f32) {
         if !node.visible {
             return;
         }
@@ -349,9 +352,12 @@ impl<'a> Walker<'a> {
         };
         let text_wrap = matches!(&node.kind, NodeKind::Text { wrap: true, .. });
         let text = match &node.kind {
-            NodeKind::Text { content, size, mono, .. } => {
-                Some((content.clone(), *size, *mono))
-            }
+            NodeKind::Text {
+                content,
+                size,
+                mono,
+                ..
+            } => Some((content.clone(), *size, *mono)),
             _ => None,
         };
 
@@ -414,9 +420,7 @@ impl<'a> Walker<'a> {
                     self.walk(child, h, clip, scroll_y);
                 }
             }
-            NodeKind::Pressable {
-                child: Some(c), ..
-            } => {
+            NodeKind::Pressable { child: Some(c), .. } => {
                 let h = child_path_hash(path_hash, 0, &c.id);
                 self.walk(c, h, clip, scroll_y);
             }
@@ -461,7 +465,9 @@ impl<'a> Walker<'a> {
                 let Some(r) = self.node_rect(&child.id) else {
                     continue;
                 };
-                if !parent.contains(r) && !matches!(child.kind, NodeKind::Spacer | NodeKind::Rule { .. }) {
+                if !parent.contains(r)
+                    && !matches!(child.kind, NodeKind::Spacer | NodeKind::Rule { .. })
+                {
                     self.push(
                         IssueKind::ClippedOrOverflow,
                         Severity::Warning,
@@ -691,7 +697,9 @@ impl<'a> Walker<'a> {
             if n.kind != "text" || n.text_wrap {
                 continue;
             }
-            let Some((content, size, mono)) = &n.text else { continue };
+            let Some((content, size, mono)) = &n.text else {
+                continue;
+            };
             if content.is_empty() {
                 continue;
             }
@@ -744,7 +752,9 @@ impl<'a> Walker<'a> {
 
         let mut nodes: Vec<AuditNode> = Vec::new();
         for n in &self.nodes {
-            let Some(&tag) = tags.get(&n.id) else { continue };
+            let Some(&tag) = tags.get(&n.id) else {
+                continue;
+            };
             nodes.push(AuditNode {
                 tag,
                 id: n.id.clone(),
@@ -940,9 +950,7 @@ fn worst_text_contrast(rect: Rect, draw: &DrawList, viewport: [f32; 2]) -> Optio
         if !clip_contains(draw, g.clip_id, cx, cy) {
             continue;
         }
-        if viewport[0] > 0.0
-            && (cx < 0.0 || cy < 0.0 || cx > viewport[0] || cy > viewport[1])
-        {
+        if viewport[0] > 0.0 && (cx < 0.0 || cy < 0.0 || cx > viewport[0] || cy > viewport[1]) {
             continue;
         }
         // Glyph quads can be sparse; ignore pure whitespace cells.
@@ -1009,9 +1017,7 @@ fn quad_color_at(q: &QuadInstance, y: f32) -> ([f32; 3], f32) {
     let h = q.rect[3].max(1.0);
     let t = ((y - q.rect[1]) / h).clamp(0.0, 1.0);
     let a = (top[3] as f32 / 255.0) * (1.0 - t) + (bot[3] as f32 / 255.0) * t;
-    let mix = |i: usize| {
-        (top[i] as f32 / 255.0) * (1.0 - t) + (bot[i] as f32 / 255.0) * t
-    };
+    let mix = |i: usize| (top[i] as f32 / 255.0) * (1.0 - t) + (bot[i] as f32 / 255.0) * t;
     ([mix(0), mix(1), mix(2)], a)
 }
 
@@ -1049,7 +1055,7 @@ fn contrast_ratio(a: [f32; 3], b: [f32; 3]) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Axis, Align, SizeSpec};
+    use crate::ir::{Align, Axis, SizeSpec};
     use crate::theme::ThemeMode;
 
     fn text(id: &str, content: &str) -> Node {
@@ -1061,6 +1067,8 @@ mod tests {
                 color: None,
                 mono: false,
                 wrap: false,
+                weight: 400,
+                family: None,
             },
         )
     }
@@ -1093,7 +1101,11 @@ mod tests {
 
     fn compile(scene: &Scene) -> (LayoutMap, DrawList) {
         let mut layout = LayoutMap::default();
-        layout.solve(&scene.root, [393.0, 852.0], &crate::text::GlyphAtlas::builtin());
+        layout.solve(
+            &scene.root,
+            [393.0, 852.0],
+            &crate::text::GlyphAtlas::builtin(),
+        );
         let mut engine = crate::compiler::UiEngine::new(scene.clone(), [393.0, 852.0]);
         let mut dl = DrawList::new();
         engine.tick_and_compile(0.016, &mut dl);
@@ -1190,7 +1202,11 @@ mod tests {
         spacer.height = SizeSpec::Fill(1.0);
         let mut bottom = button("bottom_btn", "Pay");
         bottom.height = SizeSpec::Px(48.0);
-        let scene = Scene::new("t", ThemeMode::Light, col("root", 8.0, vec![top, spacer, bottom]));
+        let scene = Scene::new(
+            "t",
+            ThemeMode::Light,
+            col("root", 8.0, vec![top, spacer, bottom]),
+        );
         let (layout, dl) = compile(&scene);
         let mut r = rules();
         r.keyboard_open = true;
@@ -1231,6 +1247,8 @@ mod tests {
                 color: Some(crate::draw::hex_rgba(0xFFFFFF, 255)),
                 mono: false,
                 wrap: false,
+                weight: 400,
+                family: None,
             },
         );
         let surface = Node::new(
@@ -1242,11 +1260,7 @@ mod tests {
             },
         )
         .with_size(SizeSpec::Fill(1.0), SizeSpec::Px(60.0));
-        let scene = Scene::new(
-            "t",
-            ThemeMode::Light,
-            col("root", 0.0, vec![surface]),
-        );
+        let scene = Scene::new("t", ThemeMode::Light, col("root", 0.0, vec![surface]));
         let (layout, dl) = compile(&scene);
         let report = audit_scene(&scene, &layout, &dl, &rules());
         assert!(report
@@ -1260,11 +1274,14 @@ mod tests {
         let mut t = Node::new(
             "long",
             NodeKind::Text {
-                content: "A very long label that cannot possibly fit in one hundred pixels".to_string(),
+                content: "A very long label that cannot possibly fit in one hundred pixels"
+                    .to_string(),
                 size: 14.0,
                 color: None,
                 mono: false,
                 wrap: false,
+                weight: 400,
+                family: None,
             },
         );
         t.width = SizeSpec::Px(100.0);
@@ -1272,9 +1289,10 @@ mod tests {
         let scene = Scene::new("t", ThemeMode::Light, col("root", 0.0, vec![t]));
         let (layout, dl) = compile(&scene);
         let report = audit_scene(&scene, &layout, &dl, &rules());
-        assert!(report.issues.iter().any(|i| {
-            i.kind == IssueKind::ClippedOrOverflow && i.node_id == "long"
-        }));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| { i.kind == IssueKind::ClippedOrOverflow && i.node_id == "long" }));
     }
 
     #[test]
@@ -1334,9 +1352,12 @@ mod tests {
             w: 400.0,
             h: 1200.0,
         };
-        let ratio = worst_text_contrast(rect, &dl, [400.0, 1200.0])
-            .expect("the visible glyph is scored");
-        assert!(ratio > 10.0, "dark on white should be high contrast, got {ratio}");
+        let ratio =
+            worst_text_contrast(rect, &dl, [400.0, 1200.0]).expect("the visible glyph is scored");
+        assert!(
+            ratio > 10.0,
+            "dark on white should be high contrast, got {ratio}"
+        );
     }
 
     #[test]
@@ -1372,7 +1393,12 @@ mod tests {
                     gap: 0.0,
                     style: None,
                     children: vec![
-                        surface("layer_base", SizeSpec::Fill(1.0), SizeSpec::Px(132.0), "Base layer"),
+                        surface(
+                            "layer_base",
+                            SizeSpec::Fill(1.0),
+                            SizeSpec::Px(132.0),
+                            "Base layer",
+                        ),
                         surface("layer_top", SizeSpec::Px(160.0), SizeSpec::Px(48.0), "Chip"),
                     ],
                 },
@@ -1395,7 +1421,12 @@ mod tests {
             )
             .with_size(SizeSpec::Fill(1.0), SizeSpec::Auto);
 
-            let drag_card = surface("drag_card", SizeSpec::Fill(1.0), SizeSpec::Px(56.0), "Drag me");
+            let drag_card = surface(
+                "drag_card",
+                SizeSpec::Fill(1.0),
+                SizeSpec::Px(56.0),
+                "Drag me",
+            );
             let draggable = Node::new(
                 "drag",
                 NodeKind::Draggable {
@@ -1491,10 +1522,7 @@ mod tests {
                 .iter()
                 .filter(|i| i.severity == Severity::Error)
                 .collect();
-            assert!(
-                errors.is_empty(),
-                "width {width}: audit errors {errors:?}"
-            );
+            assert!(errors.is_empty(), "width {width}: audit errors {errors:?}");
         }
     }
 }

@@ -15,8 +15,19 @@
 //! `handles` tells the JS wrapper which child ids need a user callback; the
 //! wrapper maps them back to the call site's `onClick`/`onChange`/`onSelect`.
 
+pub mod ai;
+pub mod compose;
+pub mod display;
+pub mod feedback;
+pub mod forms;
+pub mod layout;
+pub mod navigation;
+pub mod overlays;
 pub mod props;
+pub mod registry;
 pub mod style;
+pub mod tokens;
+pub mod typography;
 pub mod widgets;
 
 use serde::{Deserialize, Serialize};
@@ -126,16 +137,51 @@ pub fn build(widget: &str, props: &Value, theme: ThemeMode) -> KitResult<KitOutp
 }
 
 /// Design tokens exposed to the JS layer (`sofuu.uiKit.tokens`).
+///
+/// Neutral-first: the shipped default has no accent and no brand palette. The
+/// only chromatic values are the four semantic state tones. Character presets
+/// replace these through [`crate::kit::tokens::Tokens`], never through JS.
 pub fn tokens() -> Value {
+    use crate::kit::tokens::{Density, Tokens};
+    let light = Tokens::light();
+    let dark = Tokens::dark();
+    let modes = |t: &Tokens| {
+        serde_json::json!({
+            "bg": t.bg,
+            "surface_0": t.surface_0,
+            "surface_1": t.surface_1,
+            "surface_2": t.surface_2,
+            "surface_3": t.surface_3,
+            "text_1": t.text_1,
+            "text_2": t.text_2,
+            "text_3": t.text_3,
+            "text_4": t.text_4,
+            "ink_bg": t.ink_bg,
+            "ink_fg": t.ink_fg,
+            "border": t.border,
+            "border_strong": t.border_strong,
+            "focus_ring": t.focus_ring,
+        })
+    };
     serde_json::json!({
         "tones": {
-            "neutral": 0x64748b,
-            "info": 0x3b82f6,
-            "ok": 0x22c55e,
-            "warn": 0xf59e0b,
-            "danger": 0xef4444,
-            "accent": 0x3b82f6,
-            "violet": 0x8b5cf6,
+            "neutral": light.text_2,
+            "info": light.info,
+            "ok": light.ok,
+            "warn": light.warn,
+            "danger": light.danger,
+        },
+        "light": modes(&light),
+        "dark": modes(&dark),
+        "radius": { "control": 6.0, "card": 12.0, "pill": 999.0 },
+        "type": {
+            "caption": 11.0, "label": 12.0, "body": 13.0,
+            "title": 15.0, "heading": 20.0, "display": 28.0, "mono": 12.0,
+        },
+        "density": {
+            "compact": { "control": Density::Compact.control(), "row": Density::Compact.row() },
+            "default": { "control": Density::Default.control(), "row": Density::Default.row() },
+            "comfortable": { "control": Density::Comfortable.control(), "row": Density::Comfortable.row() },
         },
         "modes": ["mobile", "tablet", "desktop"],
         "touch": style::TOUCH,
@@ -163,6 +209,10 @@ mod tests {
     fn tokens_are_domain_agnostic() {
         let t = tokens();
         assert_eq!(t["modes"][0], "mobile");
-        assert_eq!(t["tones"]["accent"], 0x3b82f6);
+        assert!(t["tones"].get("accent").is_none());
+        assert_eq!(t["radius"]["control"], 6.0);
+        assert_eq!(t["radius"]["card"], 12.0);
+        assert_eq!(t["light"]["ink_bg"], crate::draw::hex_rgba(0x18181B, 255));
+        assert_eq!(t["dark"]["bg"], crate::draw::hex_rgba(0x0B0B0C, 255));
     }
 }

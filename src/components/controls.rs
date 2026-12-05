@@ -106,7 +106,12 @@ pub fn emit_theme_toggle(
             let bite_cx = cx + 3.0 * unit;
             let bite_cy = cy - 2.3 * unit;
             dl.push_quad(QuadInstance {
-                rect: [bite_cx - bite_r, bite_cy - bite_r, bite_r * 2.0, bite_r * 2.0],
+                rect: [
+                    bite_cx - bite_r,
+                    bite_cy - bite_r,
+                    bite_r * 2.0,
+                    bite_r * 2.0,
+                ],
                 radii: [bite_r; 4],
                 color_top: btn_bg,
                 color_bottom: btn_bg,
@@ -168,7 +173,11 @@ pub fn emit_segmented(
         widths.push(w);
         raw_sum += w;
     }
-    let scale = if raw_sum > 0.0 { inner_w / raw_sum } else { 1.0 };
+    let scale = if raw_sum > 0.0 {
+        inner_w / raw_sum
+    } else {
+        1.0
+    };
     let mut xs = Vec::with_capacity(options.len());
     let mut cur_x = rect.x + pad;
     for w in &mut widths {
@@ -563,24 +572,12 @@ pub fn emit_input(
         };
         // Pushed after the field hit region so it wins inside its own box.
         interaction.push_hit(box_rect, HitKind::InputClear { id: id.to_string() });
-        crate::components::media::emit_icon(
-            icons,
-            "x",
-            box_rect,
-            14.0,
-            theme.text_muted,
-            dl,
-        );
+        crate::components::media::emit_icon(icons, "x", box_rect, 14.0, theme.text_muted, dl);
     }
 
     let caret_reserve = if focused { 4.0 } else { 0.0 };
-    let (shown_start, visible) = tail_window(
-        atlas,
-        value,
-        px,
-        false,
-        (inner_w - caret_reserve).max(4.0),
-    );
+    let (shown_start, visible) =
+        tail_window(atlas, value, px, false, (inner_w - caret_reserve).max(4.0));
     if value.is_empty() {
         let fitted_ph = fit_text(atlas, placeholder, px, false, inner_w);
         atlas.layout_dl(
@@ -717,13 +714,8 @@ fn emit_edit_affordances(
         let a = to_local(a);
         let b = to_local(b);
         if a < b {
-            let laid = atlas.layout_text(
-                shown,
-                style,
-                Some(max_w),
-                usize::MAX,
-                LineBreak::CharWrap,
-            );
+            let laid =
+                atlas.layout_text(shown, style, Some(max_w), usize::MAX, LineBreak::CharWrap);
             let bg = scale_alpha(focus_col, 0.32);
             for (li, line) in laid.lines.iter().enumerate() {
                 if b <= line.start || a > line.end {
@@ -749,7 +741,12 @@ fn emit_edit_affordances(
                 };
                 if x1 > x0 {
                     dl.push_quad(QuadInstance {
-                        rect: [origin_x + x0, origin_y + li as f32 * line_h + 1.0, x1 - x0, line_h - 2.0],
+                        rect: [
+                            origin_x + x0,
+                            origin_y + li as f32 * line_h + 1.0,
+                            x1 - x0,
+                            line_h - 2.0,
+                        ],
                         radii: [2.0; 4],
                         color_top: bg,
                         color_bottom: bg,
@@ -1076,20 +1073,13 @@ fn range_thumb_x(
     let span = (data.max - data.min).abs().max(1e-6);
     let lo = ((low - data.min) / span).clamp(0.0, 1.0);
     let hi = ((high - data.min) / span).clamp(0.0, 1.0);
-    (
-        x0 + (x1 - x0) * lo,
-        x0 + (x1 - x0) * hi.max(lo),
-    )
+    (x0 + (x1 - x0) * lo, x0 + (x1 - x0) * hi.max(lo))
 }
 
 /// Which thumb a pointer at `x` should grab, plus the value it maps to.
 ///
 /// Ties go to the nearer thumb; a click outside the pair moves the closer one.
-pub fn range_thumb_at(
-    data: &crate::ir::RangeSliderData,
-    rect: ComputedRect,
-    x: f32,
-) -> (u8, f32) {
+pub fn range_thumb_at(data: &crate::ir::RangeSliderData, rect: ComputedRect, x: f32) -> (u8, f32) {
     let (low, high) = data.clamped();
     let (lo_x, hi_x) = range_thumb_x(data, rect, low, high);
     let value = |x: f32| -> f32 {
@@ -1224,16 +1214,7 @@ pub fn emit_progress(
 
 /// Stroke a circular arc as short chords. `from`/`span` are fractions of a turn,
 /// starting at 12 o'clock and sweeping clockwise.
-fn arc(
-    dl: &mut DrawList,
-    cx: f32,
-    cy: f32,
-    r: f32,
-    width: f32,
-    from: f32,
-    span: f32,
-    color: u32,
-) {
+fn arc(dl: &mut DrawList, cx: f32, cy: f32, r: f32, width: f32, from: f32, span: f32, color: u32) {
     let span = span.clamp(0.0, 1.0);
     if span <= 0.0 || r <= 0.0 {
         return;
@@ -1671,7 +1652,13 @@ pub fn emit_select(
     for (i, opt) in options.iter().enumerate() {
         let ry = menu.y + 4.0 + i as f32 * row_h;
         let row = kit_rect(menu.x + 4.0, ry, menu.w - 8.0, row_h);
-        interaction.push_hit(row, HitKind::SelectOption { id: id.to_string(), index: i });
+        interaction.push_hit(
+            row,
+            HitKind::SelectOption {
+                id: id.to_string(),
+                index: i,
+            },
+        );
         if i == selected {
             let hi = crate::kit::style::tone(kit_tone_name(tone), 30);
             dl.push_quad(QuadInstance {

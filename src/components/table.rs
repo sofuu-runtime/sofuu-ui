@@ -223,7 +223,12 @@ pub fn emit_table(
         color_bottom: theme.surface_1,
         border_color: outer_border,
         shadow_color: outer_shadow,
-        params: [data.border_width, data.shadow_blur, data.shadow_offset_y, 1.0],
+        params: [
+            data.border_width,
+            data.shadow_blur,
+            data.shadow_offset_y,
+            1.0,
+        ],
         clip_id: 0,
         _pad: [0; 3],
     });
@@ -237,7 +242,16 @@ pub fn emit_table(
 
     if let Some(title) = data.title.as_deref().filter(|t| !t.is_empty()) {
         let fitted = fit_text(atlas, title, 13.5, false, (iw - 76.0).max(24.0));
-        atlas.layout_dl(&fitted, ix, cur_y, 13.5, theme.text_primary, false, None, dl);
+        atlas.layout_dl(
+            &fitted,
+            ix,
+            cur_y,
+            13.5,
+            theme.text_primary,
+            false,
+            None,
+            dl,
+        );
 
         let count_lbl = format!("{} rows", data.rows.len());
         let (cw, _) = atlas.measure(&count_lbl, 11.0, false);
@@ -257,7 +271,10 @@ pub fn emit_table(
     }
 
     if data.columns.is_empty() {
-        let msg = data.empty_text.as_deref().unwrap_or("No columns configured");
+        let msg = data
+            .empty_text
+            .as_deref()
+            .unwrap_or("No columns configured");
         atlas.layout_centered(
             msg,
             ix,
@@ -334,7 +351,13 @@ pub fn emit_table(
         };
         let header_lbl = format!("{}{}", col.label, sort_suffix);
         let cell_pad = 8.0;
-        let fitted = fit_text(atlas, &header_lbl, 11.0, false, (cw - cell_pad * 2.0).max(8.0));
+        let fitted = fit_text(
+            atlas,
+            &header_lbl,
+            11.0,
+            false,
+            (cw - cell_pad * 2.0).max(8.0),
+        );
         let lbl_col = if data.sort_col == Some(col_idx) {
             theme.text_primary
         } else {
@@ -360,7 +383,17 @@ pub fn emit_table(
 
     if data.rows.is_empty() {
         let msg = data.empty_text.as_deref().unwrap_or("No rows");
-        atlas.layout_centered(msg, ix, cur_y, iw, body_h, 12.0, theme.text_muted, false, dl);
+        atlas.layout_centered(
+            msg,
+            ix,
+            cur_y,
+            iw,
+            body_h,
+            12.0,
+            theme.text_muted,
+            false,
+            dl,
+        );
         dl.pop_clip();
         return;
     }
@@ -480,7 +513,8 @@ pub fn emit_table(
                     theme.tone_color(cell_tone)
                 };
                 if cell.badge && !cell.text.is_empty() {
-                    let fitted = fit_text(atlas, &cell.text, 10.5, false, (inner_cw - 10.0).max(6.0));
+                    let fitted =
+                        fit_text(atlas, &cell.text, 10.5, false, (inner_cw - 10.0).max(6.0));
                     let (tw, _) = atlas.measure(&fitted, 10.5, false);
                     let pill_w = (tw + 12.0).min(cw - 6.0).max(18.0);
                     let pill_h = (row_h - 10.0).clamp(16.0, 22.0);
@@ -506,7 +540,9 @@ pub fn emit_table(
                         clip_id: 0,
                         _pad: [0; 3],
                     });
-                    atlas.layout_centered(&fitted, pill_x, pill_y, pill_w, pill_h, 10.5, fg, false, dl);
+                    atlas.layout_centered(
+                        &fitted, pill_x, pill_y, pill_w, pill_h, 10.5, fg, false, dl,
+                    );
                 } else {
                     let fitted = fit_text(atlas, &cell.text, 12.0, false, inner_cw);
                     draw_aligned_text(
@@ -628,10 +664,7 @@ fn resolve_col_widths(cols: &[TableColumn], total_w: f32) -> Vec<f32> {
     } else {
         0.0
     };
-    let mut out: Vec<f32> = cols
-        .iter()
-        .map(|c| c.width.unwrap_or(auto_w))
-        .collect();
+    let mut out: Vec<f32> = cols.iter().map(|c| c.width.unwrap_or(auto_w)).collect();
     // Redistribute leftover space if all columns specified widths < total_w
     let used: f32 = out.iter().sum();
     if used > 0.0 && used < total_w {

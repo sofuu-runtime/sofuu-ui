@@ -1,9 +1,9 @@
-//! Design tokens shared by every pure-Rust `sofuu.uiKit` widget.
+//! Legacy tone tables for the original 21 kit widgets.
 //!
-//! These are the exact values the JS kit used, ported verbatim so the Rust
-//! builders produce byte-identical scenes. The palette is intentionally
-//! independent of [`crate::theme::Theme`]: kit widgets keep their own
-//! readable 700/200 tone families on both themes.
+//! The catalog modules use [`crate::kit::tokens::Tokens`] instead. These
+//! tables remain for the pre-catalog builders and are deliberately neutral:
+//! no brand accent, no vendor palette. `accent`/`violet` intentionally fall
+//! back to neutral — colour only enters through the four semantic states.
 
 use crate::draw::rgba8;
 
@@ -11,36 +11,30 @@ use crate::draw::rgba8;
 pub const TOUCH: f32 = 48.0;
 
 /// Base tone family (`500` weight) used for translucent fills.
-const TONES: [(&str, u32); 7] = [
-    ("neutral", 0x64748b),
-    ("info", 0x3b82f6),
-    ("ok", 0x22c55e),
-    ("warn", 0xf59e0b),
-    ("danger", 0xef4444),
-    ("accent", 0x3b82f6),
-    ("violet", 0x8b5cf6),
+const TONES: [(&str, u32); 5] = [
+    ("neutral", 0x65656d),
+    ("info", 0x2f6f8f),
+    ("ok", 0x28704f),
+    ("warn", 0x9c5f0d),
+    ("danger", 0xa83b32),
 ];
 
 /// Readable deep family (`700`) for light-theme ink and solid fills.
-const DEEP: [(&str, u32); 7] = [
-    ("neutral", 0x334155),
-    ("info", 0x1d4ed8),
-    ("ok", 0x15803d),
-    ("warn", 0xb45309),
-    ("danger", 0xb91c1c),
-    ("accent", 0x1d4ed8),
-    ("violet", 0x6d28d9),
+const DEEP: [(&str, u32); 5] = [
+    ("neutral", 0x18181b),
+    ("info", 0x235b75),
+    ("ok", 0x1f5f43),
+    ("warn", 0x7d4c0b),
+    ("danger", 0x8c2e26),
 ];
 
 /// Readable bright family (`200`) for dark-theme ink.
-const BRIGHT: [(&str, u32); 7] = [
-    ("neutral", 0xcbd5e1),
-    ("info", 0x93c5fd),
-    ("ok", 0x86efac),
-    ("warn", 0xfcd34d),
-    ("danger", 0xfca5a5),
-    ("accent", 0x93c5fd),
-    ("violet", 0xc4b5fd),
+const BRIGHT: [(&str, u32); 5] = [
+    ("neutral", 0xd4d4d8),
+    ("info", 0x6ea8c4),
+    ("ok", 0x6fbf95),
+    ("warn", 0xd9a24a),
+    ("danger", 0xe07a6e),
 ];
 
 fn lookup(table: &[(&str, u32)], name: &str) -> u32 {
@@ -108,14 +102,15 @@ mod tests {
     #[test]
     fn color_packs_abgr() {
         assert_eq!(color(0x112233, 0x44), 0x44332211);
-        assert_eq!(tone("accent", 40), color(0x3b82f6, 40));
-        assert_eq!(deep("accent"), color(0x1d4ed8, 255));
-        assert_eq!(ink("accent", true), color(0x93c5fd, 255));
+        assert_eq!(tone("neutral", 40), color(0x65656d, 40));
+        assert_eq!(deep("neutral"), color(0x18181b, 255));
+        assert_eq!(ink("neutral", true), color(0xd4d4d8, 255));
     }
 
     #[test]
     fn unknown_tone_falls_back_to_neutral() {
         assert_eq!(tone("nope", 10), tone("neutral", 10));
+        assert_eq!(tone("accent", 10), tone("neutral", 10));
         assert_eq!(key_of("nope"), "neutral");
     }
 }

@@ -69,6 +69,25 @@ Each builder validates its props (`E_KIT_PROPS`), clamps non-finite numbers, and
 
 ---
 
+## 🧭 Emulator Design Mode (D0–D5)
+
+`src/design/` is the emulator-only authoring layer: non-destructive document
+and projection (`doc`, `key`, `project`, `session`), overlay and strip routes,
+the component/effect/icon catalog and `sofuu-library` protocol, D4 build export
+(`export`), and the D5 GPU panel (`panel`).
+
+- The design document is a sidecar diff; overlay and panel commands are a
+  separate `DrawList` and never enter the app draw list, audits or default
+  captures.
+- `DesignExport` resolves overrides against the projected scene and emits
+  id-addressed `.js` modules (self-installing on `sofuu.ui.surface`) or `.json`
+  build input with final frames. Missing or unstable ids are warnings.
+- `DesignPanel` is an ordinary `UiEngine` scene rendered into the emulator
+  strip; ids such as `panel:save`, `panel:prune` and `panel:layer:<key>` map to
+  the same `design:*` routes as the driver.
+- `cargo test --lib design::` covers document/projection, alignment/spacing,
+  export and panel route parity; the host gate is `make ui-design-journeys`.
+
 ## 🔌 Host Integration
 
 The Sofuu host consumes this repository as a sibling path dependency:

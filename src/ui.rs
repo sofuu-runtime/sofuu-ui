@@ -251,6 +251,8 @@ impl From<TextBuilder> for Node {
                 color: b.color,
                 mono: false,
                 wrap: b.wrap,
+                weight: 400,
+                family: None,
             },
         );
         if b.fill_w {
@@ -563,7 +565,12 @@ impl PlotBuilder {
         self
     }
 
-    pub fn candles(mut self, id: impl Into<String>, name: impl Into<String>, candles: Vec<CandlePoint>) -> Self {
+    pub fn candles(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        candles: Vec<CandlePoint>,
+    ) -> Self {
         self.data.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -579,7 +586,13 @@ impl PlotBuilder {
         self
     }
 
-    pub fn line(mut self, id: impl Into<String>, name: impl Into<String>, points: Vec<PlotPoint>, color: Option<u32>) -> Self {
+    pub fn line(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        points: Vec<PlotPoint>,
+        color: Option<u32>,
+    ) -> Self {
         self.data.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -595,7 +608,13 @@ impl PlotBuilder {
         self
     }
 
-    pub fn area(mut self, id: impl Into<String>, name: impl Into<String>, points: Vec<PlotPoint>, color: Option<u32>) -> Self {
+    pub fn area(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        points: Vec<PlotPoint>,
+        color: Option<u32>,
+    ) -> Self {
         self.data.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -611,7 +630,13 @@ impl PlotBuilder {
         self
     }
 
-    pub fn stacked(mut self, id: impl Into<String>, name: impl Into<String>, points: Vec<PlotPoint>, color: u32) -> Self {
+    pub fn stacked(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        points: Vec<PlotPoint>,
+        color: u32,
+    ) -> Self {
         self.data.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -633,7 +658,11 @@ impl PlotBuilder {
     }
 
     pub fn threshold(mut self, value: f64, label: Option<String>, color: Option<u32>) -> Self {
-        self.data.thresholds.push(PlotThreshold { value, label, color });
+        self.data.thresholds.push(PlotThreshold {
+            value,
+            label,
+            color,
+        });
         self
     }
 
@@ -684,7 +713,12 @@ impl PaneBuilder {
         self
     }
 
-    pub fn candles(mut self, id: impl Into<String>, name: impl Into<String>, candles: Vec<CandlePoint>) -> Self {
+    pub fn candles(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        candles: Vec<CandlePoint>,
+    ) -> Self {
         self.pane.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -700,7 +734,13 @@ impl PaneBuilder {
         self
     }
 
-    pub fn line(mut self, id: impl Into<String>, name: impl Into<String>, points: Vec<PlotPoint>, color: Option<u32>) -> Self {
+    pub fn line(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        points: Vec<PlotPoint>,
+        color: Option<u32>,
+    ) -> Self {
         self.pane.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -716,7 +756,13 @@ impl PaneBuilder {
         self
     }
 
-    pub fn area(mut self, id: impl Into<String>, name: impl Into<String>, points: Vec<PlotPoint>, color: Option<u32>) -> Self {
+    pub fn area(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        points: Vec<PlotPoint>,
+        color: Option<u32>,
+    ) -> Self {
         self.pane.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -755,7 +801,13 @@ impl PaneBuilder {
         self
     }
 
-    pub fn histogram(mut self, id: impl Into<String>, name: impl Into<String>, points: Vec<PlotPoint>, color: Option<u32>) -> Self {
+    pub fn histogram(
+        mut self,
+        id: impl Into<String>,
+        name: impl Into<String>,
+        points: Vec<PlotPoint>,
+        color: Option<u32>,
+    ) -> Self {
         self.pane.series.push(PlotSeries {
             id: id.into(),
             name: name.into(),
@@ -1036,25 +1088,49 @@ mod tests {
     #[test]
     fn solo_stat_and_solo_plot_auto_fill_full_window() {
         let solo_stat = app("Price Only")
-            .add(stat("s", "Price", 248.79).prefix("$").spark(vec![240.0, 245.0, 248.8]))
+            .add(
+                stat("s", "Price", 248.79)
+                    .prefix("$")
+                    .spark(vec![240.0, 245.0, 248.8]),
+            )
             .build();
         let mut engine = UiEngine::new(solo_stat, [800.0, 480.0]);
         let mut dl = DrawList::new();
         let st = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(st.compiled);
         let r = engine.layout.get("s").unwrap();
-        assert!(r.w > 750.0 && r.h > 420.0, "solo stat must expand cleanly to fill window: {r:?}");
+        assert!(
+            r.w > 750.0 && r.h > 420.0,
+            "solo stat must expand cleanly to fill window: {r:?}"
+        );
 
         let solo_plot = app("Chart Only")
-            .add(
-                plot("p")
-                    .title("Price")
-                    .line("l", "Feed", vec![PlotPoint { x: 0.0, y: 10.0, y2: None, label: None }, PlotPoint { x: 1.0, y: 12.0, y2: None, label: None }], None),
-            )
+            .add(plot("p").title("Price").line(
+                "l",
+                "Feed",
+                vec![
+                    PlotPoint {
+                        x: 0.0,
+                        y: 10.0,
+                        y2: None,
+                        label: None,
+                    },
+                    PlotPoint {
+                        x: 1.0,
+                        y: 12.0,
+                        y2: None,
+                        label: None,
+                    },
+                ],
+                None,
+            ))
             .build();
         let mut p_eng = UiEngine::new(solo_plot, [800.0, 480.0]);
         let _ = p_eng.tick_and_compile(1.0 / 120.0, &mut dl);
         let pr = p_eng.layout.get("p").unwrap();
-        assert!(pr.w > 750.0 && pr.h > 420.0, "solo plot must fill window: {pr:?}");
+        assert!(
+            pr.w > 750.0 && pr.h > 420.0,
+            "solo plot must fill window: {pr:?}"
+        );
     }
 }

@@ -105,7 +105,12 @@ pub fn emit_code(
         color_bottom: theme.surface_1,
         border_color: outer_border,
         shadow_color: outer_shadow,
-        params: [data.border_width, data.shadow_blur, data.shadow_offset_y, 1.0],
+        params: [
+            data.border_width,
+            data.shadow_blur,
+            data.shadow_offset_y,
+            1.0,
+        ],
         clip_id: 0,
         _pad: [0; 3],
     });
@@ -120,7 +125,10 @@ pub fn emit_code(
     let lines: Vec<&str> = if data.content.is_empty() {
         vec![""]
     } else {
-        data.content.split('\n').map(|l| l.trim_end_matches('\r')).collect()
+        data.content
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .collect()
     };
 
     let has_hdr = data.title.as_deref().is_some_and(|t| !t.is_empty())
@@ -161,24 +169,23 @@ pub fn emit_code(
                     clip_id: 0,
                     _pad: [0; 3],
                 });
-                atlas.layout_centered(
-                    &fitted_l,
-                    px,
-                    cur_y,
-                    pw,
-                    ph,
-                    10.0,
-                    theme.accent,
-                    false,
-                    dl,
-                );
+                atlas.layout_centered(&fitted_l, px, cur_y, pw, ph, 10.0, theme.accent, false, dl);
                 right_edge = px - 8.0;
             }
         }
 
         if let Some(title) = data.title.as_deref().filter(|t| !t.is_empty()) {
             let fitted_t = fit_text(atlas, title, 13.0, false, (right_edge - ix).max(16.0));
-            atlas.layout_dl(&fitted_t, ix, cur_y + 1.0, 13.0, theme.text_primary, false, None, dl);
+            atlas.layout_dl(
+                &fitted_t,
+                ix,
+                cur_y + 1.0,
+                13.0,
+                theme.text_primary,
+                false,
+                None,
+                dl,
+            );
         }
         cur_y += 26.0;
     }

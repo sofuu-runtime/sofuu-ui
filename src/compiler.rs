@@ -1,17 +1,17 @@
 //! Scene compiler: turns Scene IR + Layout + 120Hz Springs into flat GPU `DrawList` buffers.
 
 use crate::components::code::emit_code;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::components::controls::{
     emit_button, emit_checkbox, emit_input, emit_progress, emit_radio, emit_range_slider,
     emit_segmented, emit_select, emit_slider, emit_switch, emit_tabs_bar, emit_textarea,
     emit_theme_toggle, slider_value_at,
 };
-use crate::components::list as vlist;
-use crate::components::media::{emit_icon, emit_image};
 use crate::components::feed::emit_feed;
 use crate::components::graph::emit_graph;
+use crate::components::list as vlist;
+use crate::components::media::{emit_icon, emit_image};
 use crate::components::plot::emit_plot;
 use crate::components::stat::emit_stat;
 use crate::components::table::{emit_table, TableSortDir};
@@ -26,7 +26,7 @@ use crate::images::{key_for, ImageAtlas};
 use crate::ir::{BoxStyle, Insets, KeyboardHint, Node, NodeKind, Scene, ScenePatch};
 use crate::layout::{child_path_hash, rich_spans, ComputedRect, LayoutMap, ROOT_PATH_HASH};
 use crate::spring::{SpringBank, SpringConfig};
-use crate::text::{GlyphAtlas, LineBreak, TextStyle, WEIGHT_REGULAR};
+use crate::text::{snap_weight, FontFamily, GlyphAtlas, LineBreak, TextStyle, WEIGHT_REGULAR};
 use crate::theme::{Theme, ThemeMode};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,31 @@ pub struct UiEngine {
     /// Draw a thin outline around every interactive hit region. Live emulator
     /// only (strip "Bounds"); headless captures never enable it.
     show_bounds: bool,
+    /// Emulator design session. `None` keeps the app-only pipeline identical.
+    pub design: Option<crate::design::DesignSession>,
+    /// Effective scene projected from the design document; layout, paint and
+    /// hit-testing read this while `scene` stays the app-owned base.
+    effective_scene: Option<Scene>,
+    /// Paint-order selectable nodes, rebuilt after every layout solve.
+    design_selectable: Vec<crate::design::Selectable>,
+    design_selection_rect: Option<ComputedRect>,
+    /// `design_key` and child-slot path per node id for the current effective
+    /// scene (instances included).
+    design_keys_by_id: HashMap<String, String>,
+    design_paths: HashMap<String, Vec<usize>>,
+    /// All keys the current projection produced, including hidden nodes.
+    design_known_keys: HashSet<String>,
+    /// Overlay `DrawList`; never merged into the audited app list.
+    design_overlay: DrawList,
+    /// The base scene changed since the last projection.
+    design_base_dirty: bool,
+    /// Last pointer-down `(x, y, now_s)` for double-click drill detection.
+    design_last_down: Option<(f32, f32, f64)>,
+    /// D5: GPU design panel compiled as its own scene. Lazy so app-only
+    /// engines never pay for it and headless runs can press panel controls.
+    design_panel: Option<Box<crate::design::DesignPanel>>,
+    /// Strip region logical size used to lay out the panel.
+    design_panel_viewport: [f32; 2],
 }
 
 impl UiEngine {
@@ -91,6 +116,18 @@ impl UiEngine {
             caret_sig: None,
             touch_reticle: false,
             show_bounds: false,
+            design: None,
+            effective_scene: None,
+            design_selectable: Vec::new(),
+            design_selection_rect: None,
+            design_keys_by_id: HashMap::new(),
+            design_paths: HashMap::new(),
+            design_known_keys: HashSet::new(),
+            design_overlay: DrawList::new(),
+            design_base_dirty: false,
+            design_last_down: None,
+            design_panel: None,
+            design_panel_viewport: [192.0, 520.0],
         }
     }
 
@@ -278,6 +315,7 @@ impl UiEngine {
     pub fn set_scene(&mut self, scene: Scene) {
         self.theme = Theme::for_mode(scene.theme);
         self.scene = scene;
+        self.design_base_dirty = true;
         self.dirty = true;
     }
 
@@ -300,7 +338,13 @@ impl UiEngine {
                 true
             }
             ScenePatch::ReplaceScene(scene) => self.replace_scene_preserving(scene),
-            other => self.scene.apply_patch(other),
+            other => {
+                let changed = self.scene.apply_patch(other);
+                if changed {
+                    self.design_base_dirty = true;
+                }
+                changed
+            }
         };
         if changed {
             self.theme = Theme::for_mode(self.scene.theme);
@@ -321,10 +365,1294 @@ impl UiEngine {
             return false;
         }
         self.scene = scene;
+        self.design_base_dirty = true;
         true
     }
 
-    /// Soft-keyboard type for the focused editable, if any (`SOFUU_KEYBOARD_*`).
+    /// Install an emulator design session. The app scene stays the base; the
+    /// next tick reprojects it through the document and marks layout dirty.
+    pub fn set_design_session(&mut self, session: crate::design::DesignSession) {
+        self.design = Some(session);
+        self.design_base_dirty = true;
+        self.effective_scene = None;
+        self.dirty = true;
+    }
+
+    /// Remove the design session and return it (document ownership is the
+    /// caller's). The engine immediately falls back to the app-only pipeline.
+    pub fn take_design_session(&mut self) -> Option<crate::design::DesignSession> {
+        self.effective_scene = None;
+        self.design_selectable.clear();
+        self.design_selection_rect = None;
+        self.design_keys_by_id.clear();
+        self.design_paths.clear();
+        self.design_known_keys.clear();
+        self.design_overlay.reset(self.viewport);
+        self.dirty = true;
+        self.design.take()
+    }
+
+    /// Overlay `DrawList` for the last compiled frame. Design captures render
+    /// this after the app list; it never enters app audits.
+    pub fn design_overlay_list(&self) -> &DrawList {
+        &self.design_overlay
+    }
+
+    /// D5: set the strip-region size used by the GPU panel. The windowed host
+    /// reads this from the native panel view; headless callers keep the
+    /// default.
+    pub fn set_design_panel_viewport(&mut self, viewport: [f32; 2]) {
+        let width = viewport[0].max(1.0);
+        let height = viewport[1].max(1.0);
+        if (self.design_panel_viewport[0] - width).abs() < 0.5
+            && (self.design_panel_viewport[1] - height).abs() < 0.5
+        {
+            return;
+        }
+        self.design_panel_viewport = [width, height];
+        if let Some(panel) = self.design_panel.as_mut() {
+            panel.resize([width, height]);
+        }
+    }
+
+    pub fn design_panel_viewport(&self) -> [f32; 2] {
+        self.design_panel_viewport
+    }
+
+    /// Rebuild the panel tree when the design projection changed. Returns
+    /// `true` when a new draw list is ready. The caller renders it into the
+    /// strip surface; it is never merged into the app draw list.
+    pub fn design_panel_refresh(&mut self) -> bool {
+        let Some(state) = self.design_state_json() else {
+            self.design_panel = None;
+            return false;
+        };
+        let theme_mode = self.theme.mode;
+        let viewport = self.design_panel_viewport;
+        let panel = self
+            .design_panel
+            .get_or_insert_with(|| Box::new(crate::design::DesignPanel::new(viewport, theme_mode)));
+        panel.resize(viewport);
+        panel.set_visible(true);
+        panel.update(&state, theme_mode)
+    }
+
+    /// Advance the panel's own springs/caret state and recompile it. Returns
+    /// `true` when a new list was produced.
+    pub fn design_panel_tick(&mut self, dt: f32) -> bool {
+        self.design_panel
+            .as_mut()
+            .map(|panel| panel.tick(dt))
+            .unwrap_or(false)
+    }
+
+    pub fn design_panel_list(&self) -> Option<&DrawList> {
+        self.design_panel.as_ref().map(|panel| panel.draw_list())
+    }
+
+    /// Headless panel interaction: click a named control, then run every
+    /// `design:*` route it emitted through the normal command surface. Used by
+    /// journeys and tests; the macOS panel surface sends coordinates instead.
+    pub fn design_panel_press(&mut self, id: &str) -> Result<serde_json::Value, String> {
+        self.design_panel_refresh();
+        let panel = self
+            .design_panel
+            .as_mut()
+            .ok_or_else(|| "design document is not loaded".to_string())?;
+        panel.tick(0.0);
+        let rect = panel
+            .rect(id)
+            .ok_or_else(|| format!("panel control '{id}' is not present"))?;
+        let actions = panel
+            .press(id)
+            .ok_or_else(|| format!("panel control '{id}' is disabled or not clickable"))?;
+        let mut applied = Vec::new();
+        for action in &actions {
+            self.design_route(action)?;
+            applied.push(action.clone());
+        }
+        Ok(serde_json::json!({
+            "ok": true,
+            "actions": applied,
+            "rect": [rect.x, rect.y, rect.w, rect.h],
+        }))
+    }
+
+    /// Click panel-local coordinates (native strip surface).
+    pub fn design_panel_click(
+        &mut self,
+        x: f32,
+        y: f32,
+        modifiers: u32,
+    ) -> Result<serde_json::Value, String> {
+        self.design_panel_refresh();
+        let panel = self
+            .design_panel
+            .as_mut()
+            .ok_or_else(|| "design document is not loaded".to_string())?;
+        panel.tick(0.0);
+        let actions = panel.click(x, y, modifiers);
+        let mut applied = Vec::new();
+        for action in &actions {
+            self.design_route(action)?;
+            applied.push(action.clone());
+        }
+        Ok(serde_json::json!({ "ok": true, "actions": applied }))
+    }
+
+    pub fn design_enabled(&self) -> bool {
+        self.design
+            .as_ref()
+            .map(|session| session.enabled)
+            .unwrap_or(false)
+    }
+
+    fn design_intercepts_input(&self) -> bool {
+        self.design
+            .as_ref()
+            .map(|session| session.enabled && !session.preview)
+            .unwrap_or(false)
+    }
+
+    /// Compact `state_json.design` object, or `None` without a document.
+    pub fn design_state_json(&self) -> Option<serde_json::Value> {
+        self.design
+            .as_ref()
+            .map(|session| session.state_json(self.design_selection_rect, &self.design_selectable))
+    }
+
+    /// D4: write an id-addressed build input for the current document and
+    /// projected layout. Has no effect on the document, selection or dirty
+    /// state; the caller decides when the export is produced.
+    pub fn design_export(&mut self, path: &std::path::Path) -> Result<serde_json::Value, String> {
+        self.ensure_design_projection();
+        let (doc, device_id) = {
+            let session = self
+                .design
+                .as_ref()
+                .ok_or_else(|| "design document is not loaded".to_string())?;
+            (session.doc.clone(), session.device_id.clone())
+        };
+        let export = crate::design::export::build(
+            &self.scene,
+            &self.layout,
+            &doc,
+            &device_id,
+            self.viewport,
+        );
+        crate::design::export::write(&export, path)
+    }
+
+    /// Save after a commit when autosave is on. Returns whether a write
+    /// happened. Called by the GPU loops after input dispatch.
+    pub fn design_autosave(&mut self) -> bool {
+        let Some(session) = self.design.as_mut() else {
+            return false;
+        };
+        match session.autosave_now() {
+            Ok(saved) => saved,
+            Err(error) => {
+                session.last_error = Some(error);
+                false
+            }
+        }
+    }
+
+    /// Poll the sidecar for external edits. Auto-reloads a clean session and
+    /// records a conflict when local edits are unsaved.
+    pub fn design_poll_external(&mut self) -> bool {
+        let Some(session) = self.design.as_mut() else {
+            return false;
+        };
+        match session.poll_external() {
+            Ok(changed) => {
+                if changed {
+                    self.design_base_dirty = true;
+                    self.dirty = true;
+                }
+                changed
+            }
+            Err(error) => {
+                session.last_error = Some(error);
+                false
+            }
+        }
+    }
+
+    /// Rebuild the effective scene when the base scene or document changed.
+    fn ensure_design_projection(&mut self) {
+        let Some(session) = self.design.as_ref() else {
+            self.effective_scene = None;
+            return;
+        };
+        if !self.design_base_dirty && !session.projection_dirty {
+            return;
+        }
+        let device = session.doc.merged_device(&session.device_id);
+        let projection = crate::design::project(&self.scene, &device);
+        if let Some(session) = self.design.as_mut() {
+            session.apply_projection_meta(
+                projection.stale_keys.clone(),
+                projection.collision_keys.clone(),
+                projection.orphan_instances.clone(),
+            );
+            session.projection_dirty = false;
+        }
+        self.design_paths.clear();
+        self.design_keys_by_id.clear();
+        self.design_known_keys.clear();
+        for entry in &projection.keys {
+            self.design_known_keys.insert(entry.key.clone());
+            if !entry.key.starts_with("instance:") {
+                self.design_paths
+                    .insert(entry.key.clone(), entry.path.clone());
+            }
+            self.design_keys_by_id
+                .insert(entry.id.clone(), entry.key.clone());
+        }
+        if let Some(session) = self.design.as_mut() {
+            session.retain_known(&self.design_known_keys);
+        }
+        self.effective_scene = Some(projection.scene);
+        self.design_base_dirty = false;
+        self.dirty = true;
+    }
+
+    fn design_root_key(&self) -> String {
+        let root = self
+            .effective_scene
+            .as_ref()
+            .unwrap_or(&self.scene)
+            .root
+            .design_key
+            .clone();
+        root.unwrap_or_else(|| "root".to_string())
+    }
+
+    fn design_container_key(&self) -> Option<String> {
+        let session = self.design.as_ref()?;
+        let primary = session.primary()?;
+        self.design_selectable
+            .iter()
+            .find(|s| s.key == primary && s.container)
+            .map(|s| s.key.clone())
+            .or_else(|| {
+                self.design_selectable
+                    .iter()
+                    .find(|s| s.key == primary)
+                    .and_then(|s| s.parent_key.clone())
+            })
+    }
+
+    /// Rebuild selection/hit metadata from the effective tree and layout.
+    fn rebuild_design_selectables(&mut self) {
+        self.design_selectable.clear();
+        self.design_selection_rect = None;
+        if self.design.is_none() {
+            return;
+        }
+        let Some(session) = self.design.as_ref() else {
+            return;
+        };
+        let root = self
+            .effective_scene
+            .as_ref()
+            .map(|s| &s.root)
+            .unwrap_or(&self.scene.root);
+        let mut out = Vec::new();
+        collect_design_selectables(root, ROOT_PATH_HASH, None, &self.layout, &mut out);
+        self.design_selection_rect = session.selection_rect(&out);
+        self.design_selectable = out;
+    }
+
+    /// Re-run layout and selectable collection after a design command so its
+    /// reply reflects the overrides it just committed.
+    fn design_refresh_layout(&mut self) {
+        self.ensure_design_projection();
+        let scrolls = self.visual_scrolls();
+        let active_root = self
+            .effective_scene
+            .as_mut()
+            .map(|s| &mut s.root)
+            .unwrap_or(&mut self.scene.root);
+        self.layout.solve_full(
+            active_root,
+            self.viewport,
+            self.top_inset,
+            &self.atlas,
+            &scrolls,
+            self.safe_insets,
+        );
+        self.rebuild_design_selectables();
+    }
+
+    fn build_design_overlay(&mut self) {
+        self.design_overlay.reset(self.viewport);
+        let Some(session) = self.design.as_ref() else {
+            return;
+        };
+        if !session.enabled || session.preview {
+            return;
+        }
+        let placement_rect = session.placement.as_ref().map(|_| {
+            let [px, py] = self.interaction.pointer;
+            ComputedRect {
+                x: (px - 80.0).max(0.0),
+                y: (py - 28.0).max(0.0),
+                w: 160.0,
+                h: 56.0,
+                content_h: 56.0,
+                folded: false,
+            }
+        });
+        let ctx = crate::design::OverlayContext {
+            theme: &self.theme,
+            atlas: &self.atlas,
+            viewport: self.viewport,
+            safe_insets: self.safe_insets,
+            session,
+            selectable: &self.design_selectable,
+            selection_rect: self.design_selection_rect,
+            placement_rect,
+        };
+        crate::design::build_overlay(&ctx, &mut self.design_overlay);
+    }
+
+    /// Execute one design command. Returns the fresh design state plus
+    /// action-specific fields; the GPU host serializes this with frames.
+    /// Failures are retained in the session so the strip can show them.
+    pub fn design_command(
+        &mut self,
+        action: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let result = self.design_command_inner(action, args);
+        if let Some(session) = self.design.as_mut() {
+            session.last_error = result.as_ref().err().cloned();
+        }
+        result
+    }
+
+    /// Execute one native-strip / GPU-panel route (`design:save`,
+    /// `design:grid`, `design:frame:w:200`, ...). Session creation stays with
+    /// the host so headless and windowed startup follow the same rules.
+    pub fn design_route(&mut self, action: &str) -> Result<serde_json::Value, String> {
+        if !action.starts_with("design:") {
+            return Ok(serde_json::Value::Null);
+        }
+        if self.design.is_none() {
+            return Err("design document is not loaded".to_string());
+        }
+        let state = self.design_state_json().unwrap_or(serde_json::Value::Null);
+        let enabled = state
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let grid = state
+            .get("grid")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        match action {
+            "design:toggle" => {
+                self.design_command("enable", &serde_json::json!({ "on": !enabled }))
+            }
+            "design:mode:design" => self
+                .design_command("enable", &serde_json::json!({ "on": true }))
+                .and_then(|_| self.design_command("preview", &serde_json::json!({ "on": false }))),
+            "design:mode:preview" => self
+                .design_command("enable", &serde_json::json!({ "on": true }))
+                .and_then(|_| self.design_command("preview", &serde_json::json!({ "on": true }))),
+            "design:save" => self.design_command("save", &serde_json::json!({})),
+            "design:revert" => self.design_command("revert", &serde_json::json!({})),
+            "design:undo" => self.design_command("undo", &serde_json::json!({})),
+            "design:redo" => self.design_command("redo", &serde_json::json!({})),
+            "design:grid" => {
+                let visible = grid
+                    .get("visible")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                self.design_command("grid", &serde_json::json!({ "visible": !visible }))
+            }
+            "design:snap" => {
+                let snap = grid.get("snap").and_then(|v| v.as_bool()).unwrap_or(true);
+                self.design_command("grid", &serde_json::json!({ "snap": !snap }))
+            }
+            "design:guides" => {
+                let guides = grid.get("guides").and_then(|v| v.as_bool()).unwrap_or(true);
+                self.design_command("grid", &serde_json::json!({ "guides": !guides }))
+            }
+            "design:library" => self.design_command("library_open", &serde_json::json!({})),
+            "design:delete" => self.design_command("delete", &serde_json::json!({})),
+            "design:escape" => self.design_command("escape", &serde_json::json!({})),
+            "design:duplicate" => self.design_command("duplicate", &serde_json::json!({})),
+            "design:prune" => self.design_command("prune", &serde_json::json!({})),
+            "design:reload" => self.design_command("reload", &serde_json::json!({})),
+            "design:autosave" => {
+                let autosave = state
+                    .get("autosave")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                self.design_command("autosave", &serde_json::json!({ "on": !autosave }))
+            }
+            "design:toggle_hidden" => self.design_command("toggle_hidden", &serde_json::json!({})),
+            _ => {
+                if let Some(edge) = action.strip_prefix("design:align:") {
+                    self.design_command("align", &serde_json::json!({ "align": edge }))
+                } else if let Some(axis) = action.strip_prefix("design:distribute:") {
+                    self.design_command("distribute", &serde_json::json!({ "axis": axis }))
+                } else if let Some(rest) = action.strip_prefix("design:layer:") {
+                    self.design_command("select", &serde_json::json!({ "key": rest }))
+                } else if let Some(rest) = action.strip_prefix("design:frame:") {
+                    let parts: Vec<&str> = rest.splitn(2, ':').collect();
+                    if parts.len() == 2 {
+                        let value = parts[1].parse::<f32>().unwrap_or(0.0);
+                        let args = match parts[0] {
+                            "x" => serde_json::json!({ "x": value }),
+                            "y" => serde_json::json!({ "y": value }),
+                            "w" | "width" => serde_json::json!({ "width": value }),
+                            "h" | "height" => serde_json::json!({ "height": value }),
+                            _ => serde_json::json!({}),
+                        };
+                        self.design_command("frame", &args)
+                    } else {
+                        Ok(serde_json::Value::Null)
+                    }
+                } else if let Some(step) = action.strip_prefix("design:step:") {
+                    if let Ok(step) = step.parse::<f32>() {
+                        let major = 64.0f32.max(step * 8.0);
+                        self.design_command(
+                            "grid",
+                            &serde_json::json!({ "step": step, "major": major }),
+                        )
+                    } else {
+                        Ok(serde_json::Value::Null)
+                    }
+                } else if let Some(delta) = action.strip_prefix("design:reorder:") {
+                    if let Ok(delta) = delta.parse::<i64>() {
+                        self.design_command("reorder", &serde_json::json!({ "delta": delta }))
+                    } else {
+                        Ok(serde_json::Value::Null)
+                    }
+                } else if let Some(rest) = action.strip_prefix("design:nudge:") {
+                    let parts: Vec<&str> = rest.split(':').collect();
+                    if parts.len() == 2 {
+                        let dx = parts[0].parse::<f32>().unwrap_or(0.0);
+                        let dy = parts[1].parse::<f32>().unwrap_or(0.0);
+                        self.design_command("nudge", &serde_json::json!({ "dx": dx, "dy": dy }))
+                    } else {
+                        Ok(serde_json::Value::Null)
+                    }
+                } else if let Some(kind) = action.strip_prefix("design:fx:") {
+                    self.design_command("fx", &serde_json::json!({ "kind": kind }))
+                } else {
+                    Ok(serde_json::Value::Null)
+                }
+            }
+        }
+    }
+
+    fn design_command_inner(
+        &mut self,
+        action: &str,
+        args: &serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if self.design.is_none() {
+            return Err("design document is not loaded".to_string());
+        }
+        self.ensure_design_projection();
+        if action == "panel_press" || action == "panel_click" {
+            return if action == "panel_press" {
+                let id = args
+                    .get("id")
+                    .or_else(|| args.get("key"))
+                    .and_then(|v| v.as_str())
+                    .ok_or("panel_press needs 'id'")?;
+                self.design_panel_press(id)
+            } else {
+                let x = arg_f32(args, "x").ok_or("panel_click needs x")?;
+                let y = arg_f32(args, "y").ok_or("panel_click needs y")?;
+                let modifiers = args.get("modifiers").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                self.design_panel_click(x, y, modifiers)
+            };
+        }
+        let selectable = self.design_selectable.clone();
+        let selected_keys: Vec<String> = self
+            .design
+            .as_ref()
+            .map(|session| session.selected.clone())
+            .unwrap_or_default();
+        let root_key = self.design_root_key();
+        let container_key = self.design_container_key();
+
+        // Resolve targets before the mutable session borrow so engine-side
+        // lookups (paths, effective scene, root key) stay available.
+        let arg_targets: Vec<String> = args
+            .get("keys")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(|key| design_resolve_alias(key, &selectable))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut single: Vec<String> = Vec::new();
+        for field in ["key", "id"] {
+            if let Some(key) = args.get(field).and_then(|v| v.as_str()) {
+                single.push(design_resolve_alias(key, &selectable));
+            }
+        }
+        let targets: Vec<String> = if !arg_targets.is_empty() {
+            arg_targets
+        } else if !single.is_empty() {
+            single
+        } else {
+            selected_keys.clone()
+        };
+        let primary = targets.last().cloned();
+        let reorder_pos = if action == "reorder" {
+            primary
+                .as_deref()
+                .and_then(|key| self.design_reorder_slot(key))
+        } else {
+            None
+        };
+        let insert_parent = args
+            .get("parent")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .or_else(|| container_key.clone())
+            .unwrap_or(root_key);
+        let fx = if action == "fx" {
+            Some(crate::design::session::fx_from_action(args)?)
+        } else {
+            None
+        };
+
+        let mut extras = serde_json::Map::new();
+        let mut changed = action != "state";
+        let mut frame_fix: Option<(String, Option<f32>, Option<f32>)> = None;
+        {
+            let session = self.design.as_mut().expect("checked above");
+            match action {
+                "state" => {}
+                "export" => {
+                    // Layout is re-solved below before the payload is built, so
+                    // the export always describes the frame the caller sees.
+                    changed = false;
+                }
+                "select" | "select_key" => {
+                    let mut keys: Vec<String> = args
+                        .get("keys")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if keys.is_empty() {
+                        for field in ["key", "id"] {
+                            if let Some(key) = args.get(field).and_then(|v| v.as_str()) {
+                                keys.push(key.to_string());
+                            }
+                        }
+                    }
+                    if keys.is_empty() {
+                        return Err("select needs 'key', 'id' or 'keys'".to_string());
+                    }
+                    let add = args.get("add").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let selected = session.select(keys, add, &selectable);
+                    extras.insert("selected".to_string(), serde_json::json!(selected));
+                }
+                "select_at" | "design_hit" => {
+                    let x = arg_f32(args, "x").ok_or("select_at needs x")?;
+                    let y = arg_f32(args, "y").ok_or("select_at needs y")?;
+                    let add = args.get("add").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let drill = args.get("drill").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let hit = session
+                        .hits(x, y, &selectable, drill)
+                        .ok_or_else(|| format!("no selectable node at {x:.0},{y:.0}"))?;
+                    let selected = session.select(vec![hit.clone()], add, &selectable);
+                    extras.insert("key".to_string(), serde_json::json!(hit));
+                    extras.insert("selected".to_string(), serde_json::json!(selected));
+                }
+                "select_parent" => {
+                    let moved = session.select_parent(&selectable);
+                    extras.insert("selected".to_string(), serde_json::json!(moved));
+                }
+                "select_all" => {
+                    let selected = session.select_all(&selectable);
+                    extras.insert("selected".to_string(), serde_json::json!(selected));
+                }
+                "toggle_select" => {
+                    let key = primary.clone().ok_or("toggle_select needs a key")?;
+                    let selected = session.toggle_select(&key, &selectable);
+                    extras.insert("selected".to_string(), serde_json::json!(selected));
+                }
+                "deselect" | "clear_selection" => {
+                    session.deselect();
+                }
+                "hover" => {
+                    session.hover = args
+                        .get("key")
+                        .or_else(|| args.get("id"))
+                        .and_then(|v| v.as_str())
+                        .map(|key| design_resolve_alias(key, &selectable));
+                }
+                "move" | "nudge" => {
+                    let dx = arg_f32(args, "dx").unwrap_or(0.0);
+                    let dy = arg_f32(args, "dy").unwrap_or(0.0);
+                    if targets.is_empty() {
+                        return Err("move needs a selection or keys".to_string());
+                    }
+                    session.move_by(&targets, dx, dy);
+                    extras.insert("dx".to_string(), serde_json::json!(dx));
+                    extras.insert("dy".to_string(), serde_json::json!(dy));
+                }
+                "resize" => {
+                    let key = primary.clone().ok_or("resize needs a selection or key")?;
+                    let width = arg_f32(args, "width").or_else(|| arg_f32(args, "w"));
+                    let height = arg_f32(args, "height").or_else(|| arg_f32(args, "h"));
+                    if width.is_none() && height.is_none() {
+                        return Err("resize needs width and/or height".to_string());
+                    }
+                    session.resize(&key, width, height);
+                    extras.insert("key".to_string(), serde_json::json!(key));
+                }
+                "frame" | "set_frame" => {
+                    let key = primary.clone().ok_or("frame needs a selection or key")?;
+                    let rect = selectable
+                        .iter()
+                        .find(|s| s.key == key)
+                        .map(|s| s.rect)
+                        .ok_or_else(|| format!("node '{key}' has no frame this frame"))?;
+                    let mut x = arg_f32(args, "x");
+                    let mut y = arg_f32(args, "y");
+                    let mut width = arg_f32(args, "width").or_else(|| arg_f32(args, "w"));
+                    let mut height = arg_f32(args, "height").or_else(|| arg_f32(args, "h"));
+                    if let Some(frame) = args.get("frame").and_then(|v| v.as_array()) {
+                        x = x.or_else(|| frame.first().and_then(|v| v.as_f64()).map(|v| v as f32));
+                        y = y.or_else(|| frame.get(1).and_then(|v| v.as_f64()).map(|v| v as f32));
+                        width = width
+                            .or_else(|| frame.get(2).and_then(|v| v.as_f64()).map(|v| v as f32));
+                        height = height
+                            .or_else(|| frame.get(3).and_then(|v| v.as_f64()).map(|v| v as f32));
+                    }
+                    if x.is_none() && y.is_none() && width.is_none() && height.is_none() {
+                        return Err("frame needs x, y, width or height".to_string());
+                    }
+                    let changed = session.set_frame(&key, rect, x, y, width, height);
+                    if changed
+                        && (x.is_some() || y.is_some())
+                        && (width.is_some() || height.is_some())
+                    {
+                        // A size edit can reflow the parent; correct x/y after
+                        // the next layout solve so the inspector hits the
+                        // exact absolute frame the caller asked for.
+                        frame_fix = Some((key.clone(), x, y));
+                    }
+                    extras.insert("key".to_string(), serde_json::json!(key));
+                    extras.insert("changed".to_string(), serde_json::json!(changed));
+                }
+                "align" => {
+                    let name = args
+                        .get("align")
+                        .or_else(|| args.get("edge"))
+                        .and_then(|v| v.as_str())
+                        .ok_or("align needs left|center|right|top|middle|bottom")?;
+                    let edge = crate::design::AlignEdge::parse(name)
+                        .ok_or_else(|| format!("unknown align edge '{name}'"))?;
+                    let moved = session.align(&targets, edge, &selectable)?;
+                    extras.insert("aligned".to_string(), serde_json::json!(moved));
+                }
+                "distribute" => {
+                    let axis = args
+                        .get("axis")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("horizontal");
+                    let horizontal = match axis {
+                        "horizontal" | "h" | "x" => true,
+                        "vertical" | "v" | "y" => false,
+                        other => return Err(format!("unknown distribute axis '{other}'")),
+                    };
+                    let moved = session.distribute(&targets, horizontal, &selectable)?;
+                    extras.insert("distributed".to_string(), serde_json::json!(moved));
+                }
+                "reorder" => {
+                    let key = primary.clone().ok_or("reorder needs a selection or key")?;
+                    if key.starts_with("instance:") {
+                        return Err("instance reordering is not supported in v1".to_string());
+                    }
+                    let delta = args.get("delta").and_then(|v| v.as_i64()).unwrap_or(1) as i32;
+                    let (current, siblings) = reorder_pos.unwrap_or((0, 1));
+                    let target = session.reorder(&key, current, delta, siblings);
+                    extras.insert("order".to_string(), serde_json::json!(target));
+                }
+                "hide" | "show" => {
+                    let hidden = action == "hide";
+                    if targets.is_empty() {
+                        return Err("hide/show needs a selection or keys".to_string());
+                    }
+                    for key in &targets {
+                        session.set_hidden(key, hidden);
+                    }
+                    extras.insert("hidden".to_string(), serde_json::json!(hidden));
+                }
+                "toggle_hidden" => {
+                    if targets.is_empty() {
+                        return Err("toggle_hidden needs a selection or keys".to_string());
+                    }
+                    let mut hidden = false;
+                    for key in &targets {
+                        hidden = !session.is_hidden(key);
+                        session.set_hidden(key, hidden);
+                    }
+                    extras.insert("hidden".to_string(), serde_json::json!(hidden));
+                }
+                "delete" => {
+                    if targets.is_empty() {
+                        return Err("delete needs a selection or keys".to_string());
+                    }
+                    let mut deleted = Vec::new();
+                    for key in &targets {
+                        if session.delete(key) {
+                            deleted.push(key.clone());
+                        }
+                    }
+                    extras.insert("deleted".to_string(), serde_json::json!(deleted));
+                }
+                "duplicate" => {
+                    let key = primary
+                        .clone()
+                        .ok_or("duplicate needs a selection or key")?;
+                    let new_key = session.duplicate(&key).ok_or_else(|| {
+                        "only inserted instances can be duplicated; app-owned nodes keep their source tree (override, hide or reorder instead)".to_string()
+                    })?;
+                    extras.insert(
+                        "key".to_string(),
+                        serde_json::json!(format!("instance:{new_key}")),
+                    );
+                }
+                "insert" | "library_pick" => {
+                    let entry_id = args
+                        .get("entry")
+                        .and_then(|v| v.as_str())
+                        .ok_or("insert needs 'entry'")?;
+                    let entry = crate::design::catalog::find(entry_id)
+                        .ok_or_else(|| format!("unknown catalog entry '{entry_id}'"))?;
+                    let index = args
+                        .get("index")
+                        .and_then(|v| v.as_u64())
+                        .map(|v| v as usize);
+                    if entry.kind == crate::design::CatalogKind::Fx {
+                        // Effects apply to the current selection and replace
+                        // its `fx` list (D3 adds "add to stack").
+                        if targets.is_empty() {
+                            return Err(format!("select a node before applying '{}'", entry.id));
+                        }
+                        let spec = crate::design::catalog::fx_spec(&entry.id)
+                            .ok_or_else(|| format!("unknown effect '{}'", entry.id))?;
+                        for key in &targets {
+                            session.set_fx(key, vec![spec.clone()]);
+                        }
+                        extras.insert("applied".to_string(), serde_json::json!(true));
+                        extras.insert("entry".to_string(), serde_json::json!(entry.id));
+                    } else {
+                        if insert_parent.starts_with("instance:") {
+                            return Err("instances cannot own inserted children in v1".to_string());
+                        }
+                        // Library picks may carry a fully built source, keeping
+                        // preview defaults identical to the inserted node.
+                        let source = match args.get("source") {
+                            Some(value) if !value.is_null() => {
+                                serde_json::from_value::<crate::design::InstanceSource>(
+                                    value.clone(),
+                                )
+                                .map_err(|e| format!("invalid library source: {e}"))?
+                            }
+                            _ => crate::design::catalog::entry_source(&entry)?,
+                        };
+                        let place = action == "library_pick"
+                            && args.get("place").and_then(|v| v.as_bool()).unwrap_or(false);
+                        if place {
+                            // Windowed flow: arm a ghost and insert on the next
+                            // screen click. Headless callers omit `place`.
+                            if !session.enabled || session.preview {
+                                return Err("library placement needs Design mode".to_string());
+                            }
+                            session.placement = Some(source);
+                            extras.insert("placement".to_string(), serde_json::json!(true));
+                            extras.insert("entry".to_string(), serde_json::json!(entry_id));
+                        } else {
+                            let props = args.get("props").cloned();
+                            let key = if props.is_some() {
+                                session.insert_entry(&entry, insert_parent.clone(), index, props)?
+                            } else {
+                                session.insert(source, insert_parent.clone(), index)
+                            };
+                            extras.insert(
+                                "key".to_string(),
+                                serde_json::json!(format!("instance:{key}")),
+                            );
+                            extras.insert("parent".to_string(), serde_json::json!(insert_parent));
+                        }
+                    }
+                }
+                "fx" => {
+                    if targets.is_empty() {
+                        return Err("fx needs a selection or keys".to_string());
+                    }
+                    let fx = fx.clone().expect("built above");
+                    for key in &targets {
+                        session.set_fx(key, fx.clone());
+                    }
+                }
+                "fx_clear" => {
+                    for key in &targets {
+                        session.clear_fx(key);
+                    }
+                }
+                "grid" => {
+                    let step = arg_f32(args, "step");
+                    let major = arg_f32(args, "major");
+                    let snap = args.get("snap").and_then(|v| v.as_bool());
+                    let guides = args.get("guides").and_then(|v| v.as_bool());
+                    session.set_grid(step, major, snap, guides);
+                    if let Some(visible) = args.get("visible").and_then(|v| v.as_bool()) {
+                        session.grid_visible = visible;
+                    }
+                }
+                "save" => {
+                    session.save()?;
+                    extras.insert("saved".to_string(), serde_json::json!(true));
+                }
+                "revert" => {
+                    let reverted = session.revert();
+                    extras.insert("reverted".to_string(), serde_json::json!(reverted));
+                }
+                "reload" => {
+                    let changed = session.reload_external()?;
+                    extras.insert("reloaded".to_string(), serde_json::json!(true));
+                    extras.insert("changed".to_string(), serde_json::json!(changed));
+                }
+                "prune" | "prune_stale" => {
+                    let removed = session.prune_stale();
+                    extras.insert("pruned".to_string(), serde_json::json!(removed));
+                }
+                "autosave" => {
+                    let on = args
+                        .get("on")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(!session.autosave);
+                    session.set_autosave(on);
+                    extras.insert("autosave".to_string(), serde_json::json!(on));
+                }
+                "undo" => {
+                    let ok = session.undo();
+                    extras.insert("undo".to_string(), serde_json::json!(ok));
+                }
+                "redo" => {
+                    let ok = session.redo();
+                    extras.insert("redo".to_string(), serde_json::json!(ok));
+                }
+                "preview" => {
+                    let on = args
+                        .get("on")
+                        .and_then(|v| v.as_bool())
+                        .or_else(|| args.get("preview").and_then(|v| v.as_bool()))
+                        .unwrap_or(!session.preview);
+                    session.preview = on;
+                }
+                "enable" | "design" => {
+                    let on = args.get("on").and_then(|v| v.as_bool()).unwrap_or(true);
+                    session.enabled = on;
+                }
+                "cancel" | "cancel_drag" => {
+                    let cancelled = session.cancel_drag();
+                    extras.insert("cancelled".to_string(), serde_json::json!(cancelled));
+                }
+                "escape" => {
+                    // Esc priority: cancel an in-flight drag, then walk up the
+                    // selection, then clear it when the root is reached.
+                    let cancelled = session.cancel_drag();
+                    let mut moved = false;
+                    if !cancelled && session.primary().is_some() {
+                        moved = session.select_parent(&selectable);
+                        if !moved {
+                            session.deselect();
+                        }
+                    }
+                    extras.insert("cancelled".to_string(), serde_json::json!(cancelled));
+                    extras.insert("selected".to_string(), serde_json::json!(session.selected));
+                }
+                "library_open" | "library_close" => {
+                    changed = false;
+                    extras.insert("host_action".to_string(), serde_json::json!(action));
+                }
+                "library_status" => {
+                    // Host-owned child process status; not part of the
+                    // document and never undoable.
+                    changed = false;
+                    session.library_running = args
+                        .get("running")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    session.library_pid =
+                        args.get("pid").and_then(|v| v.as_u64()).map(|v| v as u32);
+                }
+                "drop_hover" => {
+                    session.hover = None;
+                }
+                other => return Err(format!("unknown design action '{other}'")),
+            }
+        }
+
+        if changed {
+            self.dirty = true;
+        }
+        if let Some((key, x, y)) = frame_fix {
+            self.design_refresh_layout();
+            let rect = self
+                .design_selectable
+                .iter()
+                .find(|s| s.key == key)
+                .map(|s| s.rect);
+            if let Some(rect) = rect {
+                let corrected = self
+                    .design
+                    .as_mut()
+                    .map(|session| {
+                        let corrected = session.set_frame(&key, rect, x, y, None, None);
+                        if corrected {
+                            // One undo for the whole inspector edit: drop the
+                            // intermediate entry and keep the pre-edit doc.
+                            session.undo.pop();
+                        }
+                        corrected
+                    })
+                    .unwrap_or(false);
+                if corrected {
+                    changed = true;
+                }
+            }
+        }
+        if let Some(session) = self.design.as_mut() {
+            if session.autosave {
+                if let Err(error) = session.autosave_now() {
+                    session.last_error = Some(error);
+                }
+            }
+        }
+        // Re-solve before reporting so a command's own reply already shows
+        // the frame it produced instead of the previous layout.
+        self.design_refresh_layout();
+        let state = self.design_state_json().unwrap_or(serde_json::Value::Null);
+        let selected = self
+            .design
+            .as_ref()
+            .map(|session| serde_json::json!(session.selected))
+            .unwrap_or(serde_json::Value::Null);
+        let mut out = serde_json::json!({
+            "ok": true,
+            "action": action,
+            "selected": selected,
+            "state": state,
+        });
+        if let serde_json::Value::Object(map) = &mut out {
+            for (key, value) in extras {
+                map.insert(key, value);
+            }
+        }
+        if action == "export" {
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("export needs 'path'")?;
+            let summary = self.design_export(std::path::Path::new(path))?;
+            if let serde_json::Value::Object(map) = &mut out {
+                map.insert("export".to_string(), summary);
+            }
+        }
+        Ok(out)
+    }
+
+    fn design_reorder_slot(&self, key: &str) -> Option<(usize, usize)> {
+        let path = self.design_paths.get(key)?;
+        let (slot, parent) = path.split_last()?;
+        let root = self.effective_scene.as_ref()?.root.clone();
+        let parent_node = crate::design::key::node_at_path(&root, parent)?;
+        Some((*slot, crate::design::key::child_count(parent_node)))
+    }
+
+    fn design_input(&mut self, event: &InputEvent) -> Option<Vec<UIEvent>> {
+        match event {
+            InputEvent::PointerMove { x, y } => {
+                self.interaction.pointer = [*x, *y];
+                let selectable = self.design_selectable.clone();
+                let parent_rect = self.design_parent_rect(&selectable);
+                let viewport = self.viewport;
+                let safe = [
+                    self.safe_insets.left,
+                    self.safe_insets.right,
+                    self.safe_insets.top,
+                    self.safe_insets.bottom,
+                ];
+                if let Some(session) = self.design.as_mut() {
+                    if session.drag.is_some() {
+                        session.drag_to(
+                            [*x, *y],
+                            &selectable,
+                            parent_rect,
+                            viewport,
+                            safe,
+                            true,
+                            false,
+                        );
+                    } else {
+                        session.hover = session.hits(*x, *y, &selectable, false);
+                    }
+                }
+                self.dirty = true;
+                Some(Vec::new())
+            }
+            InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                modifiers,
+            } => {
+                let _ = button;
+                let shift = modifiers & MOD_SHIFT != 0;
+                let selectable = self.design_selectable.clone();
+                let now = self.now_s;
+                let drill = self
+                    .design_last_down
+                    .map(|(lx, ly, at)| {
+                        now - at < 0.35 && (x - lx) * (x - lx) + (y - ly) * (y - ly) < 36.0
+                    })
+                    .unwrap_or(false);
+                self.design_last_down = Some((*x, *y, now));
+
+                let pending = self.design.as_mut().and_then(|s| s.placement.take());
+                if let Some(source) = pending {
+                    let parent = self
+                        .design_container_at(*x, *y)
+                        .unwrap_or_else(|| self.design_root_key());
+                    if let Some(session) = self.design.as_mut() {
+                        session.insert(source, parent, None);
+                    }
+                    self.dirty = true;
+                    return Some(Vec::new());
+                }
+
+                if !shift {
+                    if let Some(handle) = self.design_handle_at(*x, *y) {
+                        let keys = self
+                            .design
+                            .as_ref()
+                            .map(|s| s.selected.clone())
+                            .unwrap_or_default();
+                        if let Some(session) = self.design.as_mut() {
+                            session.begin_drag(
+                                keys,
+                                crate::design::DragMode::Resize,
+                                Some(handle),
+                                [*x, *y],
+                                &selectable,
+                            );
+                        }
+                        self.dirty = true;
+                        return Some(Vec::new());
+                    }
+                }
+
+                let hit = self
+                    .design
+                    .as_ref()
+                    .and_then(|s| s.hits(*x, *y, &selectable, drill));
+                if let Some(key) = hit {
+                    if shift {
+                        // Shift-click toggles membership and never starts a
+                        // move, so adding a node cannot nudge the others.
+                        if let Some(session) = self.design.as_mut() {
+                            session.toggle_select(&key, &selectable);
+                        }
+                    } else {
+                        let already = self
+                            .design
+                            .as_ref()
+                            .map(|s| s.selected.iter().any(|k| k == &key))
+                            .unwrap_or(false);
+                        let selected = if already {
+                            self.design
+                                .as_ref()
+                                .map(|s| s.selected.clone())
+                                .unwrap_or_default()
+                        } else if let Some(session) = self.design.as_mut() {
+                            session.select(vec![key], false, &selectable)
+                        } else {
+                            Vec::new()
+                        };
+                        if !selected.is_empty() {
+                            if let Some(session) = self.design.as_mut() {
+                                session.begin_drag(
+                                    selected,
+                                    crate::design::DragMode::Move,
+                                    None,
+                                    [*x, *y],
+                                    &selectable,
+                                );
+                            }
+                        }
+                    }
+                } else if !shift {
+                    if let Some(session) = self.design.as_mut() {
+                        session.deselect();
+                    }
+                }
+                self.dirty = true;
+                Some(Vec::new())
+            }
+            InputEvent::PointerUp { .. } => {
+                let changed = self
+                    .design
+                    .as_mut()
+                    .map(|session| session.end_drag())
+                    .unwrap_or(false);
+                if changed {
+                    self.dirty = true;
+                }
+                Some(Vec::new())
+            }
+            InputEvent::KeyDown { key, modifiers } => {
+                let cmd = modifiers & (MOD_META | MOD_CTRL) != 0;
+                let shift = modifiers & MOD_SHIFT != 0;
+                let lower = key.to_ascii_lowercase();
+                let step = if shift { 8.0 } else { 1.0 };
+                let action = match lower.as_str() {
+                    "arrowleft" => Some(("move", serde_json::json!({ "dx": -step }))),
+                    "arrowright" => Some(("move", serde_json::json!({ "dx": step }))),
+                    "arrowup" => Some(("move", serde_json::json!({ "dy": -step }))),
+                    "arrowdown" => Some(("move", serde_json::json!({ "dy": step }))),
+                    "delete" | "backspace" => Some(("delete", serde_json::json!({}))),
+                    "escape" => Some(("escape", serde_json::json!({}))),
+                    "]" if cmd => Some(("reorder", serde_json::json!({ "delta": 1 }))),
+                    "[" if cmd => Some(("reorder", serde_json::json!({ "delta": -1 }))),
+                    "s" if cmd => Some(("save", serde_json::json!({}))),
+                    "a" if cmd => Some(("select_all", serde_json::json!({}))),
+                    "z" if cmd && shift => Some(("redo", serde_json::json!({}))),
+                    "z" if cmd => Some(("undo", serde_json::json!({}))),
+                    "d" if cmd => Some(("duplicate", serde_json::json!({}))),
+                    "h" if cmd && shift => Some(("toggle_hidden", serde_json::json!({}))),
+                    "g" if shift => {
+                        let snap = self
+                            .design
+                            .as_ref()
+                            .map(|s| !s.doc.grid.snap)
+                            .unwrap_or(true);
+                        Some(("grid", serde_json::json!({ "snap": snap })))
+                    }
+                    "g" => {
+                        let visible = self
+                            .design
+                            .as_ref()
+                            .map(|s| !s.grid_visible)
+                            .unwrap_or(false);
+                        Some(("grid", serde_json::json!({ "visible": visible })))
+                    }
+                    _ => None,
+                };
+                if let Some((action, args)) = action {
+                    if action == "escape" {
+                        let dragging = self
+                            .design
+                            .as_ref()
+                            .map(|s| s.drag.is_some())
+                            .unwrap_or(false);
+                        let selected = self
+                            .design
+                            .as_ref()
+                            .map(|s| !s.selected.is_empty())
+                            .unwrap_or(false);
+                        if dragging {
+                            let _ = self.design_command("cancel_drag", &args);
+                        } else if selected {
+                            let _ = self.design_command("deselect", &args);
+                        } else {
+                            let _ = self.design_command("select_parent", &args);
+                        }
+                    } else if action == "toggle_hidden" {
+                        let hidden = self
+                            .design
+                            .as_ref()
+                            .map(|s| s.hidden_selection())
+                            .unwrap_or(false);
+                        let _ = self.design_command(if hidden { "show" } else { "hide" }, &args);
+                    } else {
+                        let _ = self.design_command(action, &args);
+                    }
+                }
+                self.dirty = true;
+                Some(Vec::new())
+            }
+            InputEvent::TextInput { .. } | InputEvent::Paste { .. } => Some(Vec::new()),
+            InputEvent::Back => {
+                if let Some(session) = self.design.as_mut() {
+                    session.deselect();
+                    session.placement = None;
+                }
+                self.dirty = true;
+                Some(Vec::new())
+            }
+            InputEvent::Scroll { .. } | InputEvent::Resize { .. } | InputEvent::CloseRequested => {
+                None
+            }
+        }
+    }
+
+    fn design_handle_at(&self, x: f32, y: f32) -> Option<crate::design::Handle> {
+        let rect = self.design_selection_rect?;
+        let x2 = rect.x + rect.w;
+        let y2 = rect.y + rect.h;
+        let cx = rect.x + rect.w * 0.5;
+        let cy = rect.y + rect.h * 0.5;
+        for handle in crate::design::Handle::all() {
+            let (hx, hy) = match handle {
+                crate::design::Handle::NorthWest => (rect.x, rect.y),
+                crate::design::Handle::North => (cx, rect.y),
+                crate::design::Handle::NorthEast => (x2, rect.y),
+                crate::design::Handle::East => (x2, cy),
+                crate::design::Handle::SouthEast => (x2, y2),
+                crate::design::Handle::South => (cx, y2),
+                crate::design::Handle::SouthWest => (rect.x, y2),
+                crate::design::Handle::West => (rect.x, cy),
+            };
+            if (x - hx).abs() <= 5.0 && (y - hy).abs() <= 5.0 {
+                return Some(handle);
+            }
+        }
+        None
+    }
+
+    fn design_parent_rect(&self, selectable: &[crate::design::Selectable]) -> Option<ComputedRect> {
+        let primary = self.design.as_ref()?.primary()?;
+        let parent = selectable
+            .iter()
+            .find(|s| s.key == primary)
+            .and_then(|s| s.parent_key.clone())?;
+        selectable.iter().find(|s| s.key == parent).map(|s| s.rect)
+    }
+
+    /// Deepest container under the pointer; placement targets it, else root.
+    fn design_container_at(&self, x: f32, y: f32) -> Option<String> {
+        self.design_selectable
+            .iter()
+            .filter(|s| s.container && s.contains(x, y))
+            .max_by_key(|s| s.depth)
+            .map(|s| s.key.clone())
+    }
+
     pub fn focused_keyboard_hint(&self) -> Option<KeyboardHint> {
         let focused = self.interaction.focused_key.as_deref()?;
         let (kind, id) = focused.split_once("::")?;
@@ -347,7 +1675,10 @@ impl UiEngine {
         if needs_reset {
             self.interaction.edit = Some(TextEditState::new(focus_key, value_len));
         }
-        self.interaction.edit.as_mut().expect("edit state installed above")
+        self.interaction
+            .edit
+            .as_mut()
+            .expect("edit state installed above")
     }
 
     fn editable_value(&self, id: &str) -> Option<(String, bool)> {
@@ -436,7 +1767,11 @@ impl UiEngine {
             anchor,
             caret,
         };
-        let hist = self.interaction.histories.entry(focus_key.clone()).or_default();
+        let hist = self
+            .interaction
+            .histories
+            .entry(focus_key.clone())
+            .or_default();
         let next = if redo {
             hist.pop_redo(current)
         } else {
@@ -621,7 +1956,10 @@ impl UiEngine {
                             caret,
                         });
                         self.dirty = true;
-                        out.push(UIEvent::TextChanged { id, value: new_value });
+                        out.push(UIEvent::TextChanged {
+                            id,
+                            value: new_value,
+                        });
                     }
                 }
             }
@@ -646,7 +1984,10 @@ impl UiEngine {
                         caret: new_caret,
                     });
                     self.dirty = true;
-                    out.push(UIEvent::TextChanged { id, value: new_value });
+                    out.push(UIEvent::TextChanged {
+                        id,
+                        value: new_value,
+                    });
                 }
             }
             return out;
@@ -688,22 +2029,15 @@ impl UiEngine {
                     next_boundary(&value, caret)
                 };
             } else if is_home || is_end {
-                let (line_start, line_end) = self.line_bounds(
-                    &value,
-                    caret,
-                    self.editable_wrap_width(&id),
-                );
+                let (line_start, line_end) =
+                    self.line_bounds(&value, caret, self.editable_wrap_width(&id));
                 next = if is_home { line_start } else { line_end };
             } else if is_area {
                 let wrap_w = self.editable_wrap_width(&id);
                 let style = TextStyle::sans(EDIT_PX, WEIGHT_REGULAR);
-                let (x, line_idx) = self.atlas.x_for_char_index(
-                    &value,
-                    caret,
-                    style,
-                    wrap_w,
-                    LineBreak::CharWrap,
-                );
+                let (x, line_idx) =
+                    self.atlas
+                        .x_for_char_index(&value, caret, style, wrap_w, LineBreak::CharWrap);
                 let line_h = style.size * self.atlas.line_height_em;
                 let target_y = if is_up {
                     (line_idx as f32 - 1.0) * line_h + 0.5
@@ -770,13 +2104,17 @@ impl UiEngine {
     /// headless `--actions scroll` replay, where there is no pointer gesture.
     /// Returns `false` when `id` is not a scroll container in the current frame.
     pub fn scroll_by(&mut self, id: &str, delta_y: f32) -> bool {
-        let max_y = self.interaction.hits.iter().find_map(|hit| match &hit.kind {
-            HitKind::ScrollContainer {
-                id: hit_id,
-                max_scroll_y,
-            } if hit_id == id => Some(*max_scroll_y),
-            _ => None,
-        });
+        let max_y = self
+            .interaction
+            .hits
+            .iter()
+            .find_map(|hit| match &hit.kind {
+                HitKind::ScrollContainer {
+                    id: hit_id,
+                    max_scroll_y,
+                } if hit_id == id => Some(*max_scroll_y),
+                _ => None,
+            });
         let Some(max_y) = max_y else {
             return false;
         };
@@ -821,7 +2159,8 @@ impl UiEngine {
     /// Node kinds stay JSON-shaped so new node variants are included without
     /// touching this method; computed rects are joined from the live layout.
     pub fn state_json(&self, settled: bool) -> serde_json::Value {
-        let root = serde_json::to_value(&self.scene.root).unwrap_or(serde_json::Value::Null);
+        let scene = self.effective_scene.as_ref().unwrap_or(&self.scene);
+        let root = serde_json::to_value(&scene.root).unwrap_or(serde_json::Value::Null);
         let mut nodes = serde_json::Map::new();
         collect_state_nodes(&root, &self.layout, &mut nodes);
         let scrolls: serde_json::Map<String, serde_json::Value> = self
@@ -839,9 +2178,9 @@ impl UiEngine {
                 )
             })
             .collect();
-        serde_json::json!({
-            "title": self.scene.title,
-            "theme": match self.scene.theme {
+        let mut out = serde_json::json!({
+            "title": scene.title,
+            "theme": match scene.theme {
                 ThemeMode::Dark => "dark",
                 ThemeMode::Light => "light",
             },
@@ -853,11 +2192,38 @@ impl UiEngine {
             "pointer_down": self.interaction.pointer_down,
             "scrolls": scrolls,
             "nodes": nodes,
-        })
+        });
+        if let Some(design) = self.design_state_json() {
+            let selected: std::collections::HashSet<&str> = self
+                .design
+                .as_ref()
+                .map(|s| s.selected.iter().map(String::as_str).collect())
+                .unwrap_or_default();
+            if let serde_json::Value::Object(nodes) = &mut out["nodes"] {
+                for (id, node) in nodes.iter_mut() {
+                    if let Some(key) = self.design_keys_by_id.get(id) {
+                        node["design_key"] = serde_json::json!(key);
+                        if selected.contains(key.as_str()) {
+                            node["design_selected"] = serde_json::json!(true);
+                        }
+                        if key.starts_with("instance:") {
+                            node["design_instance"] = serde_json::json!(true);
+                        }
+                    }
+                }
+            }
+            out["design"] = design;
+        }
+        out
     }
 
     pub fn handle_input(&mut self, event: InputEvent) -> Vec<UIEvent> {
         let mut out = Vec::new();
+        if self.design_intercepts_input() {
+            if let Some(events) = self.design_input(&event) {
+                return events;
+            }
+        }
         match event {
             InputEvent::Resize { width, height, .. } => {
                 let w = width.max(1.0);
@@ -1007,7 +2373,12 @@ impl UiEngine {
                     }
                 }
             }
-            InputEvent::PointerDown { x, y, button } => {
+            InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                modifiers: _,
+            } => {
                 self.interaction.pointer = [x, y];
                 if button == 0 {
                     self.interaction.pointer_down = true;
@@ -1063,11 +2434,9 @@ impl UiEngine {
                                 .unwrap_or_else(|| (key.to_string(), false));
                             let (anchor, caret) = match (taps, self.editable_value(&id)) {
                                 (2, Some((value, _))) => word_range(&value, caret),
-                                (3, Some((value, _))) if is_area => self.line_bounds(
-                                    &value,
-                                    caret,
-                                    self.editable_wrap_width(&id),
-                                ),
+                                (3, Some((value, _))) if is_area => {
+                                    self.line_bounds(&value, caret, self.editable_wrap_width(&id))
+                                }
                                 // A one-line field has no lines to select.
                                 (3, Some((value, _))) => (0, value.len()),
                                 _ => (caret, caret),
@@ -1198,10 +2567,8 @@ impl UiEngine {
                             let _ = self.apply_patch(ScenePatch::NavPop { id: id.clone() });
                             out.push(UIEvent::BackRequested { id, route });
                         } else {
-                            let _ = self.apply_patch(ScenePatch::SetNavProgress {
-                                id,
-                                progress: 0.0,
-                            });
+                            let _ =
+                                self.apply_patch(ScenePatch::SetNavProgress { id, progress: 0.0 });
                         }
                     }
                     let pressed = self.interaction.pressed_key.take();
@@ -1209,7 +2576,8 @@ impl UiEngine {
                         self.dirty = true;
                     }
                     if let Some(pressed_key) = pressed {
-                        if let Some((hit_key, kind)) = self.interaction.hit_topmost_interactive(x, y)
+                        if let Some((hit_key, kind)) =
+                            self.interaction.hit_topmost_interactive(x, y)
                         {
                             if hit_key == pressed_key {
                                 match kind.clone() {
@@ -1237,7 +2605,8 @@ impl UiEngine {
                                             ThemeMode::Dark => ThemeMode::Light,
                                             ThemeMode::Light => ThemeMode::Dark,
                                         };
-                                        let _ = self.apply_patch(ScenePatch::SetTheme { mode: next });
+                                        let _ =
+                                            self.apply_patch(ScenePatch::SetTheme { mode: next });
                                         out.push(UIEvent::ThemeChanged { id, mode: next });
                                     }
                                     HitKind::Switch { id } => {
@@ -1257,9 +2626,7 @@ impl UiEngine {
                                     HitKind::Checkbox { id } => {
                                         if let Some(node) = self.scene.root.find_mut(&id) {
                                             if let NodeKind::Checkbox {
-                                                checked,
-                                                disabled,
-                                                ..
+                                                checked, disabled, ..
                                             } = &mut node.kind
                                             {
                                                 if !*disabled {
@@ -1277,9 +2644,7 @@ impl UiEngine {
                                     HitKind::Radio { id } => {
                                         if let Some(node) = self.scene.root.find_mut(&id) {
                                             if let NodeKind::Radio {
-                                                checked,
-                                                disabled,
-                                                ..
+                                                checked, disabled, ..
                                             } = &mut node.kind
                                             {
                                                 if !*disabled && !*checked {
@@ -1295,7 +2660,8 @@ impl UiEngine {
                                     }
                                     HitKind::DisclosureHeader { id } => {
                                         if let Some(node) = self.scene.root.find_mut(&id) {
-                                            if let NodeKind::Disclosure { open, .. } = &mut node.kind
+                                            if let NodeKind::Disclosure { open, .. } =
+                                                &mut node.kind
                                             {
                                                 let next = !*open;
                                                 *open = next;
@@ -1328,10 +2694,7 @@ impl UiEngine {
                                                     *selected = index;
                                                     *open = false;
                                                     self.dirty = true;
-                                                    out.push(UIEvent::SelectChanged {
-                                                        id,
-                                                        index,
-                                                    });
+                                                    out.push(UIEvent::SelectChanged { id, index });
                                                 }
                                             }
                                         }
@@ -1434,10 +2797,8 @@ impl UiEngine {
                                             id: id.clone(),
                                             value: String::new(),
                                         }) {
-                                            self.interaction.edit = Some(TextEditState::new(
-                                                format!("input::{id}"),
-                                                0,
-                                            ));
+                                            self.interaction.edit =
+                                                Some(TextEditState::new(format!("input::{id}"), 0));
                                             out.push(UIEvent::TextChanged {
                                                 id,
                                                 value: String::new(),
@@ -1539,6 +2900,7 @@ impl UiEngine {
     }
 
     fn tick_inner(&mut self, dt: f32, draw_list: &mut DrawList) -> CompileStatus {
+        self.ensure_design_projection();
         self.note_caret_activity();
         self.step_caret_blink();
         let fx_was_active = self.fx.is_animating();
@@ -1561,8 +2923,13 @@ impl UiEngine {
 
         self.dirty = false;
         let scrolls = self.visual_scrolls();
+        let active_root = self
+            .effective_scene
+            .as_mut()
+            .map(|s| &mut s.root)
+            .unwrap_or(&mut self.scene.root);
         self.layout.solve_full(
-            &self.scene.root,
+            active_root,
             self.viewport,
             self.top_inset,
             &self.atlas,
@@ -1590,12 +2957,20 @@ impl UiEngine {
         // Move the root out instead of deep-cloning the whole scene: `emit_node`
         // borrows it immutably while mutating the engine, and a clone would copy
         // every virtualized list row on every frame (O(n) in the 50k-row gate).
-        let root_node = std::mem::replace(
-            &mut self.scene.root,
-            Node::new("__compiling__", NodeKind::Spacer),
-        );
+        let active_root = self
+            .effective_scene
+            .as_mut()
+            .map(|s| &mut s.root)
+            .unwrap_or(&mut self.scene.root);
+        let root_node =
+            std::mem::replace(active_root, Node::new("__compiling__", NodeKind::Spacer));
         self.emit_node(&root_node, ROOT_PATH_HASH, 0.0, 0.0, draw_list);
-        self.scene.root = root_node;
+        let active_root = self
+            .effective_scene
+            .as_mut()
+            .map(|s| &mut s.root)
+            .unwrap_or(&mut self.scene.root);
+        *active_root = root_node;
         self.fx.emit_particles(draw_list);
         if self.touch_reticle && self.interaction.pointer_down {
             self.emit_touch_reticle(draw_list);
@@ -1605,6 +2980,8 @@ impl UiEngine {
         }
         self.springs.prune_unvisited();
         self.fx.end_frame();
+        self.rebuild_design_selectables();
+        self.build_design_overlay();
 
         let still_animating = self.springs.has_active()
             || self.fx.is_animating()
@@ -1676,15 +3053,11 @@ impl UiEngine {
         });
     }
 
-    fn emit_node(
-        &mut self,
-        node: &Node,
-        path_hash: u64,
-        ox: f32,
-        oy: f32,
-        dl: &mut DrawList,
-    ) {
+    fn emit_node(&mut self, node: &Node, path_hash: u64, ox: f32, oy: f32, dl: &mut DrawList) {
         if !node.visible {
+            return;
+        }
+        if node.design_hidden {
             return;
         }
         let Some(mut rect) = self.layout.get_path(path_hash) else {
@@ -1715,7 +3088,14 @@ impl UiEngine {
             }
             NodeFx::for_rect(rect)
         } else {
-            self.fx.node_fx(&node.id, rect, &node.fx, pressed, self.interaction.pointer)
+            self.fx.node_fx(
+                &node.id,
+                rect,
+                &node.fx,
+                pressed,
+                hovered,
+                self.interaction.pointer,
+            )
         };
         let mark = DrawMark::capture(dl);
         if !node.fx.is_empty() {
@@ -1756,11 +3136,7 @@ impl UiEngine {
                     );
                 }
                 let scroll_y = if *scrollable {
-                    let s = self
-                        .interaction
-                        .scrolls
-                        .entry(node.id.clone())
-                        .or_default();
+                    let s = self.interaction.scrolls.entry(node.id.clone()).or_default();
                     s.max_y = max_scroll;
                     s.offset_y = s.offset_y.clamp(0.0, max_scroll);
                     s.offset_y
@@ -1871,7 +3247,8 @@ impl UiEngine {
                     dl,
                 ) {
                     if let Some(active_item) = items.get(active_clamped) {
-                        let ch_hash = child_path_hash(path_hash, active_clamped, &active_item.child.id);
+                        let ch_hash =
+                            child_path_hash(path_hash, active_clamped, &active_item.child.id);
                         self.emit_node(&active_item.child, ch_hash, ox, oy, dl);
                     }
                 }
@@ -1882,6 +3259,8 @@ impl UiEngine {
                 color,
                 mono,
                 wrap,
+                weight,
+                family,
             } => {
                 let animated = if node.fx.is_empty() {
                     None
@@ -1904,13 +3283,18 @@ impl UiEngine {
                 } else {
                     None
                 };
-                self.atlas.layout_dl(
+                let family = family.unwrap_or(if *mono {
+                    FontFamily::Mono
+                } else {
+                    FontFamily::Sans
+                });
+                let style = TextStyle::new(*size, family, snap_weight(*weight));
+                self.atlas.layout_dl_styled(
                     content,
                     tx,
                     ty,
-                    *size,
+                    style,
                     color.unwrap_or(self.theme.text_primary),
-                    *mono,
                     max_w,
                     dl,
                 );
@@ -2334,11 +3718,7 @@ impl UiEngine {
                     },
                 );
                 let scroll = {
-                    let s = self
-                        .interaction
-                        .scrolls
-                        .entry(node.id.clone())
-                        .or_default();
+                    let s = self.interaction.scrolls.entry(node.id.clone()).or_default();
                     s.max_y = max_scroll;
                     s.offset_y = s.offset_y.clamp(0.0, max_scroll);
                     s.offset_y
@@ -2398,14 +3778,7 @@ impl UiEngine {
                 );
             }
             NodeKind::Progress(data) => {
-                emit_progress(
-                    data,
-                    rect,
-                    &self.theme,
-                    &self.atlas,
-                    self.now_s,
-                    dl,
-                );
+                emit_progress(data, rect, &self.theme, &self.atlas, self.now_s, dl);
             }
             NodeKind::TextArea(data) => {
                 emit_textarea(
@@ -2507,8 +3880,7 @@ impl UiEngine {
         }
 
         if !node.fx.is_empty() {
-            self.fx
-                .apply_text_shimmer(&node.fx, dl, mark.glyphs, rect);
+            self.fx.apply_text_shimmer(&node.fx, dl, mark.glyphs, rect);
             self.fx.emit_effects(
                 &node.id,
                 rect,
@@ -2559,7 +3931,11 @@ impl UiEngine {
                 style.border_width,
                 style.shadow_blur,
                 style.shadow_offset_y,
-                if style.opacity <= 0.0 { 1.0 } else { style.opacity },
+                if style.opacity <= 0.0 {
+                    1.0
+                } else {
+                    style.opacity
+                },
             ],
             clip_id: 0,
             _pad: [0; 3],
@@ -2605,6 +3981,184 @@ fn hit_kind_id(kind: &HitKind) -> Option<&str> {
 }
 
 /// Walk a serialized scene and collect one compact entry per node id.
+fn arg_f32(args: &serde_json::Value, key: &str) -> Option<f32> {
+    args.get(key).and_then(|v| v.as_f64()).map(|v| v as f32)
+}
+
+fn design_resolve_alias(key: &str, selectable: &[crate::design::Selectable]) -> String {
+    if selectable.iter().any(|s| s.key == key) {
+        return key.to_string();
+    }
+    selectable
+        .iter()
+        .find(|s| s.id == key)
+        .map(|s| s.key.clone())
+        .unwrap_or_else(|| key.to_string())
+}
+
+fn node_is_interactive(node: &Node) -> bool {
+    match &node.kind {
+        NodeKind::Button { .. }
+        | NodeKind::Input { .. }
+        | NodeKind::TextArea(_)
+        | NodeKind::Slider(_)
+        | NodeKind::RangeSlider(_)
+        | NodeKind::Switch { .. }
+        | NodeKind::Checkbox { .. }
+        | NodeKind::Radio { .. }
+        | NodeKind::Segmented { .. }
+        | NodeKind::Select { .. }
+        | NodeKind::ThemeToggle { .. }
+        | NodeKind::Stat(_)
+        | NodeKind::Plot(_)
+        | NodeKind::Table(_)
+        | NodeKind::Feed(_)
+        | NodeKind::Graph(_)
+        | NodeKind::Pressable { .. }
+        | NodeKind::Draggable { .. } => true,
+        NodeKind::Container { interactive, .. } | NodeKind::Surface { interactive, .. } => {
+            *interactive
+        }
+        _ => false,
+    }
+}
+
+fn node_width_only(node: &Node) -> bool {
+    matches!(
+        node.kind,
+        NodeKind::Text { .. }
+            | NodeKind::RichText { .. }
+            | NodeKind::Button { .. }
+            | NodeKind::Rule { .. }
+            | NodeKind::Input { .. }
+            | NodeKind::Select { .. }
+            | NodeKind::Segmented { .. }
+            | NodeKind::ThemeToggle { .. }
+            | NodeKind::CodeText(_)
+    )
+}
+
+/// Walk the effective tree in paint order and collect selectable nodes whose
+/// layout rect exists this frame. Non-active tab routes, closed disclosure
+/// bodies and off-screen virtualized rows are absent from the layout and are
+/// therefore not selectable.
+fn collect_design_selectables(
+    node: &Node,
+    path_hash: u64,
+    parent: Option<&str>,
+    layout: &LayoutMap,
+    out: &mut Vec<crate::design::Selectable>,
+) {
+    if !node.visible || node.design_hidden {
+        return;
+    }
+    let Some(rect) = layout.get_path(path_hash) else {
+        return;
+    };
+    let this_key = node.design_key.as_deref().or(parent);
+    if rect.w > 0.5 && rect.h > 0.5 {
+        if let Some(key) = node.design_key.as_deref() {
+            out.push(crate::design::Selectable {
+                key: key.to_string(),
+                id: node.id.clone(),
+                rect,
+                depth: key.matches('/').count(),
+                interactive: node_is_interactive(node),
+                container: crate::design::project::is_container(node),
+                instance: key.starts_with("instance:"),
+                parent_key: parent.map(str::to_string),
+                width_only: node_width_only(node),
+            });
+        }
+    }
+    match &node.kind {
+        NodeKind::Container { children, .. }
+        | NodeKind::Grid { children, .. }
+        | NodeKind::Stack { children, .. } => {
+            for (slot, child) in children.iter().enumerate() {
+                collect_design_selectables(
+                    child,
+                    child_path_hash(path_hash, slot, &child.id),
+                    this_key,
+                    layout,
+                    out,
+                );
+            }
+        }
+        NodeKind::Tabs { items, active } => {
+            if let Some(item) = items.get(*active) {
+                collect_design_selectables(
+                    &item.child,
+                    child_path_hash(path_hash, *active, &item.child.id),
+                    this_key,
+                    layout,
+                    out,
+                );
+            }
+        }
+        NodeKind::Surface { child, .. }
+        | NodeKind::SafeArea { child, .. }
+        | NodeKind::Overlay { child, .. }
+        | NodeKind::Pressable { child, .. }
+        | NodeKind::Draggable { child, .. } => {
+            if let Some(child) = child {
+                collect_design_selectables(
+                    child,
+                    child_path_hash(path_hash, 0, &child.id),
+                    this_key,
+                    layout,
+                    out,
+                );
+            }
+        }
+        NodeKind::NavStack { routes, active, .. } => {
+            if let Some(route) = routes.get(*active) {
+                collect_design_selectables(
+                    &route.child,
+                    child_path_hash(path_hash, *active, &route.child.id),
+                    this_key,
+                    layout,
+                    out,
+                );
+            }
+        }
+        NodeKind::ListView(list) => {
+            if let Some((start, end)) = layout.list_range(&node.id) {
+                for slot in start..end {
+                    if let Some(item) = list.items.get(slot) {
+                        collect_design_selectables(
+                            &item.child,
+                            child_path_hash(path_hash, slot, &item.child.id),
+                            this_key,
+                            layout,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+        NodeKind::Disclosure { open, header, body } => {
+            collect_design_selectables(
+                header,
+                child_path_hash(path_hash, 0, &header.id),
+                this_key,
+                layout,
+                out,
+            );
+            if *open {
+                collect_design_selectables(
+                    body,
+                    child_path_hash(path_hash, 1, &body.id),
+                    this_key,
+                    layout,
+                    out,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_state_nodes(
     value: &serde_json::Value,
     layout: &LayoutMap,
@@ -2616,6 +4170,12 @@ fn collect_state_nodes(
                 let mut entry = serde_json::Map::new();
                 if let Some(visible) = map.get("visible") {
                     entry.insert("visible".to_string(), visible.clone());
+                }
+                if let Some(hidden) = map.get("design_hidden") {
+                    entry.insert("design_hidden".to_string(), hidden.clone());
+                }
+                if let Some(fx) = map.get("fx") {
+                    entry.insert("fx".to_string(), fx.clone());
                 }
                 if let Some(kind) = map.get("kind") {
                     if let Some(tag) = kind.get("type") {
@@ -2665,30 +4225,23 @@ fn collect_state_nodes(
 fn preserve_scene_state(old: &Node, new: &mut Node) {
     if let Some(prev) = old.find(&new.id) {
         match (&prev.kind, &mut new.kind) {
-            (
-                NodeKind::Input { value: ov, .. },
-                NodeKind::Input { value: nv, .. },
-            ) => *nv = ov.clone(),
+            (NodeKind::Input { value: ov, .. }, NodeKind::Input { value: nv, .. }) => {
+                *nv = ov.clone()
+            }
             (
                 NodeKind::TextArea(crate::ir::TextAreaData { value: ov, .. }),
                 NodeKind::TextArea(crate::ir::TextAreaData { value: nv, .. }),
             ) => *nv = ov.clone(),
-            (
-                NodeKind::Switch { checked: oc, .. },
-                NodeKind::Switch { checked: nc, .. },
-            ) => *nc = *oc,
-            (
-                NodeKind::Checkbox { checked: oc, .. },
-                NodeKind::Checkbox { checked: nc, .. },
-            )
-            | (
-                NodeKind::Radio { checked: oc, .. },
-                NodeKind::Radio { checked: nc, .. },
-            ) => *nc = *oc,
-            (
-                NodeKind::Disclosure { open: oo, .. },
-                NodeKind::Disclosure { open: no, .. },
-            ) => *no = *oo,
+            (NodeKind::Switch { checked: oc, .. }, NodeKind::Switch { checked: nc, .. }) => {
+                *nc = *oc
+            }
+            (NodeKind::Checkbox { checked: oc, .. }, NodeKind::Checkbox { checked: nc, .. })
+            | (NodeKind::Radio { checked: oc, .. }, NodeKind::Radio { checked: nc, .. }) => {
+                *nc = *oc
+            }
+            (NodeKind::Disclosure { open: oo, .. }, NodeKind::Disclosure { open: no, .. }) => {
+                *no = *oo
+            }
             (
                 NodeKind::Select {
                     selected: os,
@@ -2909,18 +4462,14 @@ fn first_active_nav(node: &Node) -> Option<(String, String)> {
                     return Some((node.id.clone(), route.id.clone()));
                 }
             }
-            routes
-                .get(*active)
-                .and_then(|r| first_active_nav(&r.child))
+            routes.get(*active).and_then(|r| first_active_nav(&r.child))
         }
         NodeKind::Container { children, .. }
         | NodeKind::Grid { children, .. }
-        | NodeKind::Stack { children, .. } => {
-            children.iter().find_map(first_active_nav)
+        | NodeKind::Stack { children, .. } => children.iter().find_map(first_active_nav),
+        NodeKind::Tabs { items, active } => {
+            items.get(*active).and_then(|i| first_active_nav(&i.child))
         }
-        NodeKind::Tabs { items, active } => items
-            .get(*active)
-            .and_then(|i| first_active_nav(&i.child)),
         NodeKind::ListView(data) => data.items.iter().find_map(|i| first_active_nav(&i.child)),
         NodeKind::Surface { child, .. }
         | NodeKind::SafeArea { child, .. }
@@ -2933,7 +4482,11 @@ fn first_active_nav(node: &Node) -> Option<(String, String)> {
 
 #[inline]
 fn max_y_clamp(v: f32) -> f32 {
-    if v.is_finite() { v.max(0.0) } else { 0.0 }
+    if v.is_finite() {
+        v.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 #[cfg(test)]
@@ -2966,6 +4519,8 @@ mod tests {
                                 color: None,
                                 mono: false,
                                 wrap: false,
+                                weight: 400,
+                                family: None,
                             },
                         ),
                         Node::new(
@@ -2988,6 +4543,8 @@ mod tests {
                                                         color: None,
                                                         mono: false,
                                                         wrap: false,
+                                                        weight: 400,
+                                                        family: None,
                                                     },
                                                 ))),
                                             },
@@ -3005,6 +4562,8 @@ mod tests {
                                                 color: None,
                                                 mono: false,
                                                 wrap: false,
+                                                weight: 400,
+                                                family: None,
                                             },
                                         ),
                                     },
@@ -3017,6 +4576,47 @@ mod tests {
             )
             .with_padding(Insets::all(16.0)),
         )
+    }
+
+    #[test]
+    fn text_weight_selects_bold_face_in_draw_list() {
+        let uvs = |weight: u16| {
+            let root = Node::new(
+                "root",
+                NodeKind::Container {
+                    axis: Axis::Column,
+                    align: Align::Stretch,
+                    gap: 0.0,
+                    fold_width: None,
+                    scrollable: false,
+                    interactive: false,
+                    style: None,
+                    children: vec![Node::new(
+                        "label",
+                        NodeKind::Text {
+                            content: "Weight".into(),
+                            size: 32.0,
+                            color: None,
+                            mono: true,
+                            wrap: false,
+                            weight,
+                            family: None,
+                        },
+                    )],
+                },
+            );
+            let scene = Scene::new("w", ThemeMode::Light, root);
+            let mut engine = UiEngine::new(scene, [400.0, 200.0]);
+            let mut dl = DrawList::new();
+            let _ = engine.tick_and_compile(1.0 / 60.0, &mut dl);
+            assert!(!dl.glyphs.is_empty());
+            dl.glyphs.iter().map(|g| g.uv).collect::<Vec<_>>()
+        };
+        assert_ne!(
+            uvs(400),
+            uvs(700),
+            "text weight was dropped before the atlas"
+        );
     }
 
     #[test]
@@ -3041,6 +4641,7 @@ mod tests {
             x: 700.0,
             y: 68.0,
             button: 0,
+            modifiers: 0,
         });
         let events = engine.handle_input(InputEvent::PointerUp {
             x: 700.0,
@@ -3091,9 +4692,19 @@ mod tests {
 
         // `EmuDriver::tap(id)` is defined as `tap_at(anchor(id))`: the pointer
         // pair at that centre must resolve to the same interactive node.
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let events = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
-        assert_eq!(events, vec![UIEvent::Click { id: "card_1".into() }]);
+        assert_eq!(
+            events,
+            vec![UIEvent::Click {
+                id: "card_1".into()
+            }]
+        );
 
         // Assertions and control clients read `state_json`; it must report the
         // same rect the anchor came from.
@@ -3119,7 +4730,7 @@ mod tests {
 
     #[test]
     fn set_table_rows_preserves_kinetic_scroll_interaction_state() {
-        use crate::components::table::{TableColumn, TableCell, TableData, TableRow, TableSortDir};
+        use crate::components::table::{TableCell, TableColumn, TableData, TableRow, TableSortDir};
         use crate::hit_test::KineticScroll;
 
         let table = Node::new(
@@ -3177,13 +4788,19 @@ mod tests {
             panic!("table missing");
         };
         assert_eq!(table.sort_dir, TableSortDir::Desc);
-        let values: Vec<&str> = table.rows.iter().map(|r| r.cells[0].text.as_str()).collect();
+        let values: Vec<&str> = table
+            .rows
+            .iter()
+            .map(|r| r.cells[0].text.as_str())
+            .collect();
         assert_eq!(values, vec!["10", "2"]);
     }
 
     #[test]
     fn stat_and_plot_adapt_to_extreme_sizes_cardinalities_and_streaming_patches() {
-        use crate::components::plot::{CandlePoint, PlotData, PlotPoint, PlotSeries, PlotSeriesKind};
+        use crate::components::plot::{
+            CandlePoint, PlotData, PlotPoint, PlotSeries, PlotSeriesKind,
+        };
         use crate::components::stat::StatData;
         use crate::theme::Tone;
 
@@ -3335,7 +4952,9 @@ mod tests {
         assert!(st_stream.animating);
 
         // Theme toggles cleanly between Dark and Light at runtime.
-        assert!(engine.apply_patch(ScenePatch::SetTheme { mode: ThemeMode::Light }));
+        assert!(engine.apply_patch(ScenePatch::SetTheme {
+            mode: ThemeMode::Light
+        }));
         let st_light = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(st_light.compiled);
         // Zero default borders and zero default shadows on cards/plots/pills unless explicitly opted in.
@@ -3360,13 +4979,17 @@ mod tests {
         assert!(st.compiled);
         // Dark mode draws crescent moon only (0 sun ray strokes)
         assert_eq!(dl.strokes.len(), 0);
-        assert!(dl.quads.iter().all(|q| q.border_color == 0 && q.shadow_color == 0));
+        assert!(dl
+            .quads
+            .iter()
+            .all(|q| q.border_color == 0 && q.shadow_color == 0));
 
         // Click inside the 36x36 ThemeToggle button
         let _ = engine.handle_input(InputEvent::PointerDown {
             x: 18.0,
             y: 18.0,
             button: 0,
+            modifiers: 0,
         });
         let events = engine.handle_input(InputEvent::PointerUp {
             x: 18.0,
@@ -3583,7 +5206,10 @@ mod tests {
             .collect();
         let min_x = line_xs.iter().copied().fold(f32::INFINITY, f32::min);
         let max_x = line_xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        assert!(min_x < 100.0 && max_x > 800.0, "expected full width span, got [{min_x}, {max_x}]");
+        assert!(
+            min_x < 100.0 && max_x > 800.0,
+            "expected full width span, got [{min_x}, {max_x}]"
+        );
     }
 
     #[test]
@@ -3675,7 +5301,10 @@ mod tests {
         let h1 = child_path_hash(ROOT_PATH_HASH, 1, "dup");
         let r0 = engine.layout.get_path(h0).unwrap();
         let r1 = engine.layout.get_path(h1).unwrap();
-        assert!(r0.x + r0.w < r1.x, "duplicate IDs collided: {r0:?} vs {r1:?}");
+        assert!(
+            r0.x + r0.w < r1.x,
+            "duplicate IDs collided: {r0:?} vs {r1:?}"
+        );
 
         // Hover over the stat -> hit key is namespaced ("stat::dup"), NOT "btn::dup"
         let _ = engine.handle_input(InputEvent::PointerMove {
@@ -3743,7 +5372,12 @@ mod tests {
         use crate::ui;
 
         let rows: Vec<TableRow> = (0..5_000)
-            .map(|i| TableRow::new(format!("r{i}"), vec![TableCell::new(format!("{}", 5_000 - i))]))
+            .map(|i| {
+                TableRow::new(
+                    format!("r{i}"),
+                    vec![TableCell::new(format!("{}", 5_000 - i))],
+                )
+            })
             .collect();
         let scene = ui::app("Table Test")
             .add(
@@ -3759,7 +5393,11 @@ mod tests {
         let st = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(st.compiled);
         // Virtualized: 5,000 rows must emit only visible viewport rows (< 60 quads total)
-        assert!(dl.quads.len() < 60, "expected virtualized quads < 60, got {}", dl.quads.len());
+        assert!(
+            dl.quads.len() < 60,
+            "expected virtualized quads < 60, got {}",
+            dl.quads.len()
+        );
 
         // Find column header hit rect & click to sort Asc
         let hdr_rect = engine
@@ -3773,8 +5411,17 @@ mod tests {
             .unwrap();
         let hx = hdr_rect.x + hdr_rect.w * 0.5;
         let hy = hdr_rect.y + hdr_rect.h * 0.5;
-        let _ = engine.handle_input(InputEvent::PointerDown { x: hx, y: hy, button: 0 });
-        let evs = engine.handle_input(InputEvent::PointerUp { x: hx, y: hy, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: hx,
+            y: hy,
+            button: 0,
+            modifiers: 0,
+        });
+        let evs = engine.handle_input(InputEvent::PointerUp {
+            x: hx,
+            y: hy,
+            button: 0,
+        });
         assert!(matches!(
             evs.as_slice(),
             [UIEvent::TableSorted { id, col_index: 0, asc: true }] if id == "tbl"
@@ -3795,9 +5442,11 @@ mod tests {
 
         let scene = ui::app("Feed Test")
             .add(
-                ui::feed("fd")
-                    .title("Events")
-                    .item(FeedItem::new("i1", "Initial event").badge("OK").tone(crate::theme::Tone::Ok)),
+                ui::feed("fd").title("Events").item(
+                    FeedItem::new("i1", "Initial event")
+                        .badge("OK")
+                        .tone(crate::theme::Tone::Ok),
+                ),
             )
             .build();
         let mut engine = UiEngine::new(scene, [520.0, 360.0]);
@@ -3822,7 +5471,12 @@ mod tests {
             .unwrap();
         let x = item_rect.x + 12.0;
         let y = item_rect.y + 12.0;
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let evs = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         assert!(matches!(
             evs.as_slice(),
@@ -3847,7 +5501,10 @@ mod tests {
         let mut engine = UiEngine::new(scene, [640.0, 360.0]);
         let mut dl = DrawList::new();
         let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
-        assert!(dl.strokes.len() >= 18, "expected Bezier curve + arrow strokes");
+        assert!(
+            dl.strokes.len() >= 18,
+            "expected Bezier curve + arrow strokes"
+        );
 
         let nb_rect = engine
             .interaction
@@ -3860,7 +5517,12 @@ mod tests {
             .unwrap();
         let x = nb_rect.x + nb_rect.w * 0.5;
         let y = nb_rect.y + nb_rect.h * 0.5;
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let evs = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         assert!(matches!(
             evs.as_slice(),
@@ -3912,8 +5574,17 @@ mod tests {
         let sw_r = engine.layout.get("sw1").unwrap();
         let sx = sw_r.x + 12.0;
         let sy = sw_r.y + sw_r.h * 0.5;
-        let _ = engine.handle_input(InputEvent::PointerDown { x: sx, y: sy, button: 0 });
-        let sw_ev = engine.handle_input(InputEvent::PointerUp { x: sx, y: sy, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: sx,
+            y: sy,
+            button: 0,
+            modifiers: 0,
+        });
+        let sw_ev = engine.handle_input(InputEvent::PointerUp {
+            x: sx,
+            y: sy,
+            button: 0,
+        });
         assert!(matches!(
             sw_ev.as_slice(),
             [UIEvent::SwitchToggled { id, checked: true }] if id == "sw1"
@@ -3923,9 +5594,21 @@ mod tests {
         let in_r = engine.layout.get("in1").unwrap();
         let ix = in_r.x + in_r.w * 0.5;
         let iy = in_r.y + in_r.h * 0.5;
-        let _ = engine.handle_input(InputEvent::PointerDown { x: ix, y: iy, button: 0 });
-        let _ = engine.handle_input(InputEvent::PointerUp { x: ix, y: iy, button: 0 });
-        assert_eq!(engine.interaction.focused_key.as_deref(), Some("input::in1"));
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: ix,
+            y: iy,
+            button: 0,
+            modifiers: 0,
+        });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: ix,
+            y: iy,
+            button: 0,
+        });
+        assert_eq!(
+            engine.interaction.focused_key.as_deref(),
+            Some("input::in1")
+        );
 
         let t_ev = engine.handle_input(InputEvent::TextInput { text: "ab".into() });
         assert!(matches!(
@@ -3963,6 +5646,8 @@ mod tests {
                 color: None,
                 mono: false,
                 wrap: false,
+                weight: 400,
+                family: None,
             },
         );
         let body = Node::new(
@@ -3973,6 +5658,8 @@ mod tests {
                 color: None,
                 mono: false,
                 wrap: false,
+                weight: 400,
+                family: None,
             },
         );
         let mut disc = Node::new(
@@ -4047,7 +5734,12 @@ mod tests {
             let r = engine.layout.get(id).unwrap();
             let x = r.x + r.w * 0.5;
             let y = r.y + r.h * 0.5;
-            let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+            let _ = engine.handle_input(InputEvent::PointerDown {
+                x,
+                y,
+                button: 0,
+                modifiers: 0,
+            });
             engine.handle_input(InputEvent::PointerUp { x, y, button: 0 })
         };
 
@@ -4073,8 +5765,17 @@ mod tests {
         let sel_r = engine.layout.get("sel").unwrap();
         let ox = sel_r.x + 20.0;
         let oy = sel_r.y + sel_r.h + 4.0 + 44.0 + 22.0;
-        let _ = engine.handle_input(InputEvent::PointerDown { x: ox, y: oy, button: 0 });
-        let ev = engine.handle_input(InputEvent::PointerUp { x: ox, y: oy, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: ox,
+            y: oy,
+            button: 0,
+            modifiers: 0,
+        });
+        let ev = engine.handle_input(InputEvent::PointerUp {
+            x: ox,
+            y: oy,
+            button: 0,
+        });
         assert!(matches!(
             ev.as_slice(),
             [UIEvent::SelectChanged { id, index: 1 }] if id == "sel"
@@ -4101,6 +5802,8 @@ mod tests {
                         color: None,
                         mono: false,
                         wrap: false,
+                        weight: 400,
+                        family: None,
                     },
                 )],
             },
@@ -4113,7 +5816,12 @@ mod tests {
         let r = engine.layout.get("row").unwrap();
         let x = r.x + r.w * 0.5;
         let y = r.y + r.h * 0.5;
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let ev = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         assert!(matches!(ev.as_slice(), [UIEvent::Click { id }] if id == "row"));
     }
@@ -4134,15 +5842,36 @@ mod tests {
         let field = engine.layout.get("field").unwrap();
         let fx = field.x + field.w * 0.5;
         let fy = field.y + field.h * 0.5;
-        let _ = engine.handle_input(InputEvent::PointerDown { x: fx, y: fy, button: 0 });
-        let _ = engine.handle_input(InputEvent::PointerUp { x: fx, y: fy, button: 0 });
-        assert_eq!(engine.interaction.focused_key.as_deref(), Some("input::field"));
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: fx,
+            y: fy,
+            button: 0,
+            modifiers: 0,
+        });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: fx,
+            y: fy,
+            button: 0,
+        });
+        assert_eq!(
+            engine.interaction.focused_key.as_deref(),
+            Some("input::field")
+        );
 
         let key_r = engine.layout.get("emu_key").unwrap();
         let kx = key_r.x + key_r.w * 0.5;
         let ky = key_r.y + key_r.h * 0.5;
-        let _ = engine.handle_input(InputEvent::PointerDown { x: kx, y: ky, button: 0 });
-        let _ = engine.handle_input(InputEvent::PointerUp { x: kx, y: ky, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: kx,
+            y: ky,
+            button: 0,
+            modifiers: 0,
+        });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: kx,
+            y: ky,
+            button: 0,
+        });
         assert_eq!(
             engine.interaction.focused_key.as_deref(),
             Some("input::field"),
@@ -4214,6 +5943,7 @@ mod tests {
             x: 100.0,
             y: 120.0,
             button: 0,
+            modifiers: 0,
         });
         let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(
@@ -4401,12 +6131,16 @@ mod tests {
             x: r.x + r.w * 0.5,
             y,
             button: 0,
+            modifiers: 0,
         });
         assert!(matches!(
             down.as_slice(),
             [UIEvent::ValueChanged { id, value }] if id == "vol" && (*value - 50.0).abs() < 0.001
         ));
-        let moved = engine.handle_input(InputEvent::PointerMove { x: r.x + r.w * 0.8, y });
+        let moved = engine.handle_input(InputEvent::PointerMove {
+            x: r.x + r.w * 0.8,
+            y,
+        });
         assert!(matches!(
             moved.as_slice(),
             [UIEvent::ValueChanged { id, value }] if id == "vol" && (*value - 80.0).abs() < 0.001
@@ -4459,7 +6193,12 @@ mod tests {
         let r = engine.layout.get("list").unwrap();
         let x = r.x + r.w * 0.5;
         let y = r.y + 2.0 * 40.0 + 10.0;
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let up = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         assert!(matches!(
             up.as_slice(),
@@ -4491,15 +6230,14 @@ mod tests {
         let mut engine = UiEngine::new(scene, [400.0, 600.0]);
         let mut dl = DrawList::new();
         engine.tick_and_compile(1.0 / 120.0, &mut dl);
-        assert!(engine
-            .apply_patch(ScenePatch::NavPush {
-                id: "nav".into(),
-                route: crate::ir::NavRoute {
-                    id: "detail".into(),
-                    title: "Detail".into(),
-                    child: Node::new("detail_body", NodeKind::Spacer),
-                },
-            }));
+        assert!(engine.apply_patch(ScenePatch::NavPush {
+            id: "nav".into(),
+            route: crate::ir::NavRoute {
+                id: "detail".into(),
+                title: "Detail".into(),
+                child: Node::new("detail_body", NodeKind::Spacer),
+            },
+        }));
         engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(engine.layout.get("detail_body").is_some());
         let events = engine.handle_input(InputEvent::Back);
@@ -4548,6 +6286,7 @@ mod tests {
             x: 4.0,
             y: 300.0,
             button: 0,
+            modifiers: 0,
         });
         let _ = engine.handle_input(InputEvent::PointerMove { x: 260.0, y: 300.0 });
         let events = engine.handle_input(InputEvent::PointerUp {
@@ -4599,7 +6338,12 @@ mod tests {
         engine.tick_and_compile(1.0 / 120.0, &mut dl);
         let r = engine.layout.get("note").unwrap();
         let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         assert_eq!(
             engine.interaction.focused_key.as_deref(),
@@ -4610,7 +6354,9 @@ mod tests {
             typed.as_slice(),
             [UIEvent::TextChanged { id, value }] if id == "note" && value == "hi"
         ));
-        let pasted = engine.handle_input(InputEvent::Paste { text: " there".into() });
+        let pasted = engine.handle_input(InputEvent::Paste {
+            text: " there".into(),
+        });
         assert!(matches!(
             pasted.as_slice(),
             [UIEvent::TextChanged { id, value }] if id == "note" && value == "hi there"
@@ -4619,7 +6365,9 @@ mod tests {
             key: "keycode:36".into(),
             modifiers: 0,
         });
-        let _ = engine.handle_input(InputEvent::TextInput { text: "again".into() });
+        let _ = engine.handle_input(InputEvent::TextInput {
+            text: "again".into(),
+        });
         if let Some(node) = engine.scene.root.find_mut("note") {
             if let NodeKind::TextArea(data) = &node.kind {
                 assert_eq!(data.value, "hi there\nagain");
@@ -4688,6 +6436,8 @@ mod tests {
                                     color: None,
                                     mono: false,
                                     wrap: false,
+                                    weight: 400,
+                                    family: None,
                                 },
                             ),
                         },
@@ -4701,6 +6451,8 @@ mod tests {
                                     color: None,
                                     mono: false,
                                     wrap: false,
+                                    weight: 400,
+                                    family: None,
                                 },
                             ),
                         },
@@ -4722,6 +6474,8 @@ mod tests {
                                     color: None,
                                     mono: false,
                                     wrap: false,
+                                    weight: 400,
+                                    family: None,
                                 },
                             ),
                         },
@@ -4736,6 +6490,8 @@ mod tests {
                                     color: None,
                                     mono: false,
                                     wrap: false,
+                                    weight: 400,
+                                    family: None,
                                 },
                             ),
                         },
@@ -4788,32 +6544,76 @@ mod tests {
         // Type into the single-line field, then the multi-line one.
         let name = engine.layout.get("name").unwrap();
         let (nx, ny) = (name.x + name.w * 0.5, name.y + name.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x: nx, y: ny, button: 0 });
-        let _ = engine.handle_input(InputEvent::PointerUp { x: nx, y: ny, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: nx,
+            y: ny,
+            button: 0,
+            modifiers: 0,
+        });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: nx,
+            y: ny,
+            button: 0,
+        });
         let typed = engine.handle_input(InputEvent::TextInput { text: "Ada".into() });
         assert!(matches!(typed.as_slice(), [UIEvent::TextChanged { id, .. }] if id == "name"));
 
         let note = engine.layout.get("note").unwrap();
         let (tx, ty) = (note.x + note.w * 0.5, note.y + note.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x: tx, y: ty, button: 0 });
-        let _ = engine.handle_input(InputEvent::PointerUp { x: tx, y: ty, button: 0 });
-        let _ = engine.handle_input(InputEvent::TextInput { text: "memo".into() });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: tx,
+            y: ty,
+            button: 0,
+            modifiers: 0,
+        });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: tx,
+            y: ty,
+            button: 0,
+        });
+        let _ = engine.handle_input(InputEvent::TextInput {
+            text: "memo".into(),
+        });
 
         // Toggle the switch and drag the slider (real input, not scene edits).
         let notify = engine.layout.get("notify").unwrap();
         let (sx, sy) = (notify.x + notify.w * 0.5, notify.y + notify.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x: sx, y: sy, button: 0 });
-        let toggled = engine.handle_input(InputEvent::PointerUp { x: sx, y: sy, button: 0 });
-        assert!(matches!(toggled.as_slice(), [UIEvent::SwitchToggled { checked: true, .. }]));
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: sx,
+            y: sy,
+            button: 0,
+            modifiers: 0,
+        });
+        let toggled = engine.handle_input(InputEvent::PointerUp {
+            x: sx,
+            y: sy,
+            button: 0,
+        });
+        assert!(matches!(
+            toggled.as_slice(),
+            [UIEvent::SwitchToggled { checked: true, .. }]
+        ));
 
         let vol = engine.layout.get("vol").unwrap();
         let (vx, vy) = (vol.x + vol.w * 0.75, vol.y + vol.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x: vx, y: vy, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: vx,
+            y: vy,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerMove { x: vx, y: vy });
-        let _ = engine.handle_input(InputEvent::PointerUp { x: vx, y: vy, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: vx,
+            y: vy,
+            button: 0,
+        });
 
         // Tab switch + nav push + scroll, via the public patch/input surface.
-        engine.apply_patch(ScenePatch::SetTab { id: "tabs".into(), active: 1 });
+        engine.apply_patch(ScenePatch::SetTab {
+            id: "tabs".into(),
+            active: 1,
+        });
         engine.apply_patch(ScenePatch::NavPush {
             id: "nav".into(),
             route: crate::ir::NavRoute {
@@ -4827,6 +6627,8 @@ mod tests {
                         color: None,
                         mono: false,
                         wrap: false,
+                        weight: 400,
+                        family: None,
                     },
                 ),
             },
@@ -4862,7 +6664,11 @@ mod tests {
         )));
         assert!(changed, "a structurally different scene must recompile");
         assert_eq!(engine.scene.title, "v2");
-        assert_eq!(engine.scene.theme, ThemeMode::Dark, "host theme survives reload");
+        assert_eq!(
+            engine.scene.theme,
+            ThemeMode::Dark,
+            "host theme survives reload"
+        );
         assert_eq!(input_value(&engine, "name"), old_name);
         assert_eq!(input_value(&engine, "email"), "");
         assert_eq!(textarea_value(&engine, "note"), old_note);
@@ -4899,7 +6705,12 @@ mod tests {
         engine.tick_and_compile(1.0 / 60.0, &mut dl);
         let r = engine.layout.get(id).expect("field laid out");
         let (x, y) = (r.x + 12.0, r.y + r.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
     }
 
@@ -4967,19 +6778,24 @@ mod tests {
             with_error > plain_h,
             "caption must grow the box ({plain_h} -> {with_error})"
         );
-        let a11y = crate::a11y::scene_tree_json(
-            &engine.scene,
-            &engine.layout,
-            &engine.interaction,
-        );
+        let a11y = crate::a11y::scene_tree_json(&engine.scene, &engine.layout, &engine.interaction);
         assert!(a11y.contains("text_field"), "{a11y}");
 
         // Click the trailing `×`: the value empties and the change is reported.
         let r = engine.layout.get("q").expect("field");
         let (x, y) = (r.x + r.w - 20.0, r.y + 22.0);
-        engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let events = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
-        assert_eq!(field_value(&engine, "q"), "", "clear button empties the value");
+        assert_eq!(
+            field_value(&engine, "q"),
+            "",
+            "clear button empties the value"
+        );
         assert!(
             events.iter().any(
                 |e| matches!(e, UIEvent::TextChanged { id, value } if id == "q" && value.is_empty())
@@ -5042,7 +6858,12 @@ mod tests {
         let r = engine.layout.get("one").expect("input laid out");
         let (x, y) = (r.x + 60.0, r.y + r.h * 0.5);
         for _ in 0..2 {
-            let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+            let _ = engine.handle_input(InputEvent::PointerDown {
+                x,
+                y,
+                button: 0,
+                modifiers: 0,
+            });
             let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         }
         let edit = engine.interaction.edit.clone().expect("caret installed");
@@ -5055,10 +6876,18 @@ mod tests {
 
         // A pause breaks the run, so the next click is a single tap again.
         engine.tick_and_compile(0.5, &mut dl);
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         let edit = engine.interaction.edit.clone().expect("caret installed");
-        assert_eq!(edit.anchor, edit.caret, "a slow click only places the caret");
+        assert_eq!(
+            edit.anchor, edit.caret,
+            "a slow click only places the caret"
+        );
 
         // Triple-click the second line of a text area selects that line.
         let r = engine.layout.get("multi").expect("textarea laid out");
@@ -5068,6 +6897,7 @@ mod tests {
                 x: tx,
                 y: ty,
                 button: 0,
+                modifiers: 0,
             });
             let _ = engine.handle_input(InputEvent::PointerUp {
                 x: tx,
@@ -5202,7 +7032,12 @@ mod tests {
 
         let r = engine.layout.get("note").expect("input laid out");
         let (x, y) = (r.x + 20.0, r.y + r.h * 0.5);
-        engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         engine.tick_and_compile(1.0 / 60.0, &mut dl);
         assert!(engine.interaction.caret_visible, "a fresh caret is solid");
@@ -5255,7 +7090,10 @@ mod tests {
                 break;
             }
         }
-        assert!(saw_idle_tick, "a blink cycle has idle ticks between toggles");
+        assert!(
+            saw_idle_tick,
+            "a blink cycle has idle ticks between toggles"
+        );
 
         // Typing makes the caret solid again and restarts the deadline.
         engine.handle_input(InputEvent::TextInput {
@@ -5287,6 +7125,8 @@ mod tests {
                         color: None,
                         mono: false,
                         wrap: false,
+                        weight: 400,
+                        family: None,
                     },
                 )],
             },
@@ -5357,7 +7197,12 @@ mod tests {
 
         let r = engine.layout.get("mail").expect("input laid out");
         let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         assert_eq!(engine.focused_keyboard_hint(), Some(KeyboardHint::Email));
 
@@ -5366,7 +7211,12 @@ mod tests {
 
         let r = engine.layout.get("pin").expect("textarea laid out");
         let (x, y) = (r.x + 12.0, r.y + r.h * 0.5);
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         assert_eq!(engine.focused_keyboard_hint(), Some(KeyboardHint::Password));
         let tree = crate::a11y::scene_tree_json(&engine.scene, &engine.layout, &engine.interaction);
@@ -5394,9 +7244,14 @@ mod tests {
                             color: None,
                             mono: false,
                             wrap: false,
+                            weight: 400,
+                            family: None,
                         },
                     )
-                    .with_size(crate::ir::SizeSpec::Fill(1.0), crate::ir::SizeSpec::Px(22.0)),
+                    .with_size(
+                        crate::ir::SizeSpec::Fill(1.0),
+                        crate::ir::SizeSpec::Px(22.0),
+                    ),
                 );
             }
             rows.push(Node::new(
@@ -5420,7 +7275,10 @@ mod tests {
                     children: rows,
                 },
             )
-            .with_size(crate::ir::SizeSpec::Fill(1.0), crate::ir::SizeSpec::Fill(1.0));
+            .with_size(
+                crate::ir::SizeSpec::Fill(1.0),
+                crate::ir::SizeSpec::Fill(1.0),
+            );
             let root = Node::new(
                 "root",
                 NodeKind::Container {
@@ -5460,12 +7318,19 @@ mod tests {
             }
             engine.tick_and_compile(1.0 / 60.0, &mut dl);
         }
-        assert!(!engine.is_dirty_or_animating(), "engine must settle to idle");
+        assert!(
+            !engine.is_dirty_or_animating(),
+            "engine must settle to idle"
+        );
         let idle = engine.tick_and_compile(1.0 / 60.0, &mut dl);
-        assert!(!idle.compiled && !idle.animating, "idle tick must not recompile");
+        assert!(
+            !idle.compiled && !idle.animating,
+            "idle tick must not recompile"
+        );
     }
 
     #[test]
+    #[ignore = "wall-clock gate: run via `make ui-lib-perf` with --test-threads=1"]
     fn fifty_thousand_row_list_compiles_under_one_ms() {
         use std::time::Instant;
         let mut items = Vec::with_capacity(50_000);
@@ -5482,10 +7347,12 @@ mod tests {
                     format!("c{i}"),
                     NodeKind::Text {
                         content: format!("row {i}"),
+                        weight: 400,
                         size: 13.0,
                         color: None,
                         mono: false,
                         wrap: false,
+                        family: None,
                     },
                 ),
             });
@@ -5530,25 +7397,37 @@ mod tests {
             "virtualization must only place the visible window (got {start}..{end})"
         );
 
-        // Scrolling dirties the frame every tick; measure the steady-state cost.
-        let frames = 30;
-        let mut total = 0.0;
+        // Scrolling dirties the frame every tick. Warm up first so shader/JIT
+        // page-in and allocator growth do not masquerade as a layout regression,
+        // then use the median of an odd sample count (R12). The gate is still
+        // 1.0 ms; only the estimator is robust to a noisy CI scheduler.
+        let scroll = || InputEvent::Scroll {
+            x: 210.0,
+            y: 400.0,
+            delta_x: 0.0,
+            delta_y: 120.0,
+        };
+        for _ in 0..8 {
+            let _ = engine.handle_input(scroll());
+            engine.tick_and_compile(1.0 / 120.0, &mut dl);
+        }
+        let frames = 31;
+        let mut samples = Vec::with_capacity(frames);
         for _ in 0..frames {
-            let _ = engine.handle_input(InputEvent::Scroll {
-                x: 210.0,
-                y: 400.0,
-                delta_x: 0.0,
-                delta_y: 120.0,
-            });
+            let _ = engine.handle_input(scroll());
             let t = Instant::now();
             engine.tick_and_compile(1.0 / 120.0, &mut dl);
-            total += t.elapsed().as_secs_f64();
+            samples.push(t.elapsed().as_secs_f64() * 1000.0);
         }
-        let avg_ms = total * 1000.0 / frames as f64;
-        println!("50k list: first={first_ms:.3} ms, scroll avg={avg_ms:.3} ms/frame");
+        samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let median_ms = samples[samples.len() / 2];
+        let mean_ms = samples.iter().sum::<f64>() / frames as f64;
+        println!(
+            "50k list: first={first_ms:.3} ms, scroll median={median_ms:.3} ms/frame, mean={mean_ms:.3} ms/frame"
+        );
         assert!(
-            avg_ms < 1.0,
-            "50k mixed-height rows must compile < 1.0 ms/frame (got {avg_ms:.3} ms)"
+            median_ms < 1.0,
+            "50k mixed-height rows must compile < 1.0 ms/frame (median {median_ms:.3} ms, mean {mean_ms:.3} ms)"
         );
     }
 
@@ -5589,7 +7468,12 @@ mod tests {
 
         // Click at the left edge -> caret at 0, anchor at 0.
         let (x, y) = (r.x + 11.0, r.y + 15.0);
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         let edit = engine.interaction.edit.clone().unwrap();
         assert_eq!((edit.anchor, edit.caret), (0, 0));
@@ -5645,7 +7529,9 @@ mod tests {
         });
         let edit = engine.interaction.edit.clone().unwrap();
         assert_eq!(edit.selection(), (0, 8));
-        let _ = engine.handle_input(InputEvent::TextInput { text: "fresh".into() });
+        let _ = engine.handle_input(InputEvent::TextInput {
+            text: "fresh".into(),
+        });
         assert_eq!(textarea_value(&engine, "note"), "fresh");
 
         // Cut emits CopyRequested + TextChanged and clears the field.
@@ -5698,7 +7584,12 @@ mod tests {
         engine.tick_and_compile(1.0 / 120.0, &mut dl);
         let r = engine.layout.get("pin").unwrap();
         let (x, y) = (r.x + 12.0, r.y + 12.0);
-        let _ = engine.handle_input(InputEvent::PointerDown { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
         // A11y masks the value, and the painted selection stays on screen.
         let tree = crate::a11y::scene_tree(&engine.scene, &engine.layout, &engine.interaction);
@@ -5708,7 +7599,10 @@ mod tests {
             key: "SelectAll".into(),
             modifiers: 0,
         });
-        assert_eq!(engine.interaction.edit.as_ref().unwrap().selection(), (0, 4));
+        assert_eq!(
+            engine.interaction.edit.as_ref().unwrap().selection(),
+            (0, 4)
+        );
     }
 
     fn input_value(engine: &UiEngine, id: &str) -> String {
@@ -5730,5 +7624,431 @@ mod tests {
             NodeKind::Slider(data) => data.value,
             other => panic!("{id} is not a slider: {other:?}"),
         }
+    }
+    fn design_test_scene() -> Scene {
+        let a = Node::new("a", NodeKind::Spacer)
+            .with_size(crate::ir::SizeSpec::Auto, crate::ir::SizeSpec::Px(40.0));
+        let b = Node::new("b", NodeKind::Spacer)
+            .with_size(crate::ir::SizeSpec::Auto, crate::ir::SizeSpec::Px(40.0));
+        let home = Node::new(
+            "home",
+            NodeKind::Container {
+                axis: crate::ir::Axis::Column,
+                align: crate::ir::Align::Stretch,
+                gap: 0.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![a, b],
+            },
+        );
+        let root = Node::new(
+            "root",
+            NodeKind::Container {
+                axis: crate::ir::Axis::Column,
+                align: crate::ir::Align::Stretch,
+                gap: 0.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![home],
+            },
+        );
+        Scene::new("design", crate::theme::ThemeMode::Light, root)
+    }
+
+    fn design_engine_with(
+        offset: Option<[f32; 2]>,
+        hidden: bool,
+        path: Option<std::path::PathBuf>,
+    ) -> UiEngine {
+        let mut doc = crate::design::DesignDoc::default();
+        if offset.is_some() || hidden {
+            let mut device = crate::design::DeviceDesign::default();
+            device.nodes.insert(
+                "root/home/a".to_string(),
+                crate::design::NodeOverride {
+                    dx: offset.map(|o| o[0]),
+                    dy: offset.map(|o| o[1]),
+                    hidden: hidden.then_some(true),
+                    ..Default::default()
+                },
+            );
+            doc.devices.insert("phone".to_string(), device);
+        }
+        let mut session = crate::design::DesignSession::new(doc, path, "phone");
+        session.enabled = true;
+        let mut engine = UiEngine::new(design_test_scene(), [400.0, 800.0]);
+        engine.set_design_session(session);
+        engine
+    }
+
+    fn node_rect(engine: &UiEngine, id: &str) -> [f32; 4] {
+        let state = engine.state_json(true);
+        let rect = state["nodes"][id]["rect"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no rect for {id}: {state}"));
+        [
+            rect[0].as_f64().unwrap() as f32,
+            rect[1].as_f64().unwrap() as f32,
+            rect[2].as_f64().unwrap() as f32,
+            rect[3].as_f64().unwrap() as f32,
+        ]
+    }
+
+    #[test]
+    fn design_projection_moves_layout_not_the_base_scene() {
+        let mut plain = UiEngine::new(design_test_scene(), [400.0, 800.0]);
+        let mut dl = DrawList::new();
+        plain.tick_and_compile(0.016, &mut dl);
+        let base = node_rect(&plain, "a");
+
+        let mut engine = design_engine_with(Some([10.0, 24.0]), false, None);
+        let mut dl2 = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl2);
+        let moved = node_rect(&engine, "a");
+        assert_eq!(moved[0], base[0] + 10.0);
+        assert_eq!(moved[1], base[1] + 24.0);
+        // The app-owned base tree keeps its original geometry and has no
+        // design offset; only the effective scene carries the override.
+        assert_eq!(
+            engine.scene.root.find("a").unwrap().design_offset,
+            [0.0, 0.0]
+        );
+        let state = engine.state_json(true);
+        assert_eq!(state["nodes"]["a"]["design_key"], "root/home/a");
+        assert_eq!(state["design"]["enabled"], true);
+    }
+
+    #[test]
+    fn design_hidden_keeps_layout_space_and_skips_paint() {
+        let mut engine = design_engine_with(None, true, None);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl);
+        let plain = UiEngine::new(design_test_scene(), [400.0, 800.0]);
+        let mut plain_dl = DrawList::new();
+        let mut plain = plain;
+        plain.tick_and_compile(0.016, &mut plain_dl);
+        assert_eq!(node_rect(&engine, "b"), node_rect(&plain, "b"));
+        assert!(engine
+            .interaction
+            .hits
+            .iter()
+            .all(|hit| hit_kind_id(&hit.kind) != Some("a")));
+    }
+
+    #[test]
+    fn design_library_inserts_kit_fx_and_icon_and_persists() {
+        let dir = std::env::temp_dir().join(format!(
+            "sofuu-design-library-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.design.json");
+        let mut engine = design_engine_with(None, false, Some(path.clone()));
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl);
+
+        engine
+            .design_command("select", &serde_json::json!({ "id": "home" }))
+            .unwrap();
+        let reply = engine
+            .design_command("library_pick", &serde_json::json!({ "entry": "kit:card" }))
+            .unwrap();
+        assert_eq!(reply["state"]["instances"], 1);
+        engine.tick_and_compile(0.016, &mut dl);
+        let state = engine.state_json(true);
+        assert_eq!(state["nodes"]["__design_inst_0001"]["type"], "container");
+
+        // The inserted instance becomes the selection; effects apply to it.
+        engine
+            .design_command(
+                "library_pick",
+                &serde_json::json!({ "entry": "fx:border_beam" }),
+            )
+            .unwrap();
+        engine.tick_and_compile(0.016, &mut dl);
+        let state = engine.state_json(true);
+        assert_eq!(
+            state["nodes"]["__design_inst_0001"]["fx"][0]["kind"],
+            "border_beam"
+        );
+
+        engine
+            .design_command("select", &serde_json::json!({ "id": "home" }))
+            .unwrap();
+        let reply = engine
+            .design_command("library_pick", &serde_json::json!({ "entry": "icon:home" }))
+            .unwrap();
+        assert_eq!(reply["state"]["instances"], 2);
+        engine.tick_and_compile(0.016, &mut dl);
+        let state = engine.state_json(true);
+        assert_eq!(state["nodes"]["__design_inst_0002"]["type"], "icon");
+        engine
+            .design_command("save", &serde_json::json!({}))
+            .unwrap();
+        assert!(path.is_file());
+
+        let loaded = crate::design::DesignDoc::load(&path).unwrap();
+        let mut session = crate::design::DesignSession::new(loaded.doc, Some(path), "phone");
+        session.enabled = true;
+        let mut reloaded = UiEngine::new(design_test_scene(), [400.0, 800.0]);
+        reloaded.set_design_session(session);
+        let mut dl2 = DrawList::new();
+        reloaded.tick_and_compile(0.016, &mut dl2);
+        let state = reloaded.state_json(true);
+        assert_eq!(state["design"]["instances"], 2);
+        assert_eq!(
+            state["nodes"]["__design_inst_0001"]["fx"][0]["kind"],
+            "border_beam"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn design_overlay_never_enters_the_app_draw_list() {
+        let mut plain = UiEngine::new(design_test_scene(), [400.0, 800.0]);
+        let mut plain_dl = DrawList::new();
+        plain.tick_and_compile(0.016, &mut plain_dl);
+
+        let mut engine = design_engine_with(None, false, None);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl);
+        assert_eq!(dl.quads.len(), plain_dl.quads.len());
+        assert_eq!(dl.glyphs.len(), plain_dl.glyphs.len());
+        assert_eq!(dl.cmds.len(), plain_dl.cmds.len());
+        assert!(!engine.design_overlay_list().quads.is_empty());
+        let mut merged = dl.clone();
+        merged.append(engine.design_overlay_list());
+        assert!(merged.quads.len() > dl.quads.len());
+    }
+
+    fn design_three_scene() -> Scene {
+        let child = |id: &str| {
+            Node::new(id, NodeKind::Spacer)
+                .with_size(crate::ir::SizeSpec::Px(40.0), crate::ir::SizeSpec::Px(20.0))
+        };
+        let row = Node::new(
+            "row",
+            NodeKind::Container {
+                axis: crate::ir::Axis::Row,
+                align: crate::ir::Align::Center,
+                gap: 0.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![child("a"), child("b"), child("c")],
+            },
+        )
+        .with_size(
+            crate::ir::SizeSpec::Px(300.0),
+            crate::ir::SizeSpec::Px(200.0),
+        );
+        Scene::new("design", crate::theme::ThemeMode::Light, row)
+    }
+
+    fn design_three_engine() -> UiEngine {
+        let mut session = crate::design::DesignSession::empty("phone");
+        session.enabled = true;
+        let mut engine = UiEngine::new(design_three_scene(), [400.0, 800.0]);
+        engine.set_design_session(session);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl);
+        engine
+    }
+
+    #[test]
+    fn design_align_distribute_frame_and_shift_select() {
+        let mut engine = design_three_engine();
+        let mut dl = DrawList::new();
+        let b = node_rect(&engine, "b");
+
+        // Shift-click adds b to the selection without starting a move.
+        engine
+            .design_command("select", &serde_json::json!({ "id": "a" }))
+            .unwrap();
+        engine.handle_input(InputEvent::PointerDown {
+            x: b[0] + 4.0,
+            y: b[1] + 4.0,
+            button: 0,
+            modifiers: crate::hit_test::MOD_SHIFT,
+        });
+        let state = engine
+            .design_command("state", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(state["selected"].as_array().unwrap().len(), 2);
+
+        // Inspector: absolute frame edit persists as a post-layout offset.
+        engine
+            .design_command("select", &serde_json::json!({ "id": "b" }))
+            .unwrap();
+        let reply = engine
+            .design_command("frame", &serde_json::json!({ "x": 80.0 }))
+            .unwrap();
+        assert_eq!(reply["changed"], true);
+        engine.tick_and_compile(0.016, &mut dl);
+        assert!((node_rect(&engine, "b")[0] - 80.0).abs() < 0.01);
+
+        // Distribute three selected nodes into equal gaps.
+        let keys = serde_json::json!(["row/a", "row/b", "row/c"]);
+        engine
+            .design_command("select", &serde_json::json!({ "keys": keys }))
+            .unwrap();
+        let reply = engine
+            .design_command("distribute", &serde_json::json!({ "axis": "horizontal" }))
+            .unwrap();
+        assert!(reply["distributed"].as_u64().unwrap() >= 1);
+        engine.tick_and_compile(0.016, &mut dl);
+        let a = node_rect(&engine, "a");
+        let b = node_rect(&engine, "b");
+        let c = node_rect(&engine, "c");
+        assert!((b[0] - (a[0] + a[2]) - (c[0] - (b[0] + b[2]))).abs() < 0.01);
+
+        // Align left collapses all three x origins.
+        engine
+            .design_command("align", &serde_json::json!({ "align": "left" }))
+            .unwrap();
+        engine.tick_and_compile(0.016, &mut dl);
+        assert!((node_rect(&engine, "b")[0] - a[0]).abs() < 0.01);
+
+        // Layer list and primary frame are part of the strip state.
+        let state = engine
+            .design_command("state", &serde_json::json!({}))
+            .unwrap();
+        assert!(state["state"]["layers"].as_array().unwrap().len() >= 3);
+        assert!(state["state"]["frame"].as_array().is_some());
+    }
+
+    #[test]
+    fn design_numeric_frame_after_size_reflow_is_exact() {
+        let mut engine = design_three_engine();
+        let mut dl = DrawList::new();
+        let before = node_rect(&engine, "b");
+        engine
+            .design_command("select", &serde_json::json!({ "id": "b" }))
+            .unwrap();
+        let reply = engine
+            .design_command(
+                "frame",
+                &serde_json::json!({ "x": 120.0, "y": 350.0, "width": 150.0, "height": 70.0 }),
+            )
+            .unwrap();
+        assert_eq!(reply["changed"], true);
+        let frame = reply["state"]["frame"].as_array().unwrap();
+        let got: Vec<f32> = frame.iter().map(|v| v.as_f64().unwrap() as f32).collect();
+        // The size edit reflows the centered row; the correction still lands
+        // the exact absolute frame and keeps one undo entry.
+        assert!((got[0] - 120.0).abs() < 0.01, "{got:?}");
+        assert!((got[1] - 350.0).abs() < 0.01, "{got:?}");
+        assert!((got[2] - 150.0).abs() < 0.01, "{got:?}");
+        assert!((got[3] - 70.0).abs() < 0.01, "{got:?}");
+        assert_eq!(reply["state"]["undo_depth"], 1);
+        engine.tick_and_compile(0.016, &mut dl);
+        assert!((node_rect(&engine, "b")[1] - 350.0).abs() < 0.01);
+        engine
+            .design_command("undo", &serde_json::json!({}))
+            .unwrap();
+        engine.tick_and_compile(0.016, &mut dl);
+        let restored = node_rect(&engine, "b");
+        assert!((restored[0] - before[0]).abs() < 0.01);
+        assert!((restored[1] - before[1]).abs() < 0.01);
+        assert!((restored[2] - before[2]).abs() < 0.01);
+        assert!((restored[3] - before[3]).abs() < 0.01);
+    }
+
+    #[test]
+    fn design_prune_clears_stale_keys_after_scene_change() {
+        let mut doc = crate::design::DesignDoc::default();
+        let mut device = crate::design::DeviceDesign::default();
+        device.nodes.insert(
+            "root/missing".to_string(),
+            crate::design::NodeOverride {
+                dx: Some(8.0),
+                ..Default::default()
+            },
+        );
+        doc.devices.insert("phone".to_string(), device);
+        let mut session = crate::design::DesignSession::new(doc, None, "phone");
+        session.enabled = true;
+        let mut engine = UiEngine::new(design_test_scene(), [400.0, 800.0]);
+        engine.set_design_session(session);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl);
+        let state = engine
+            .design_command("state", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(state["state"]["prunable"], 1);
+        let reply = engine
+            .design_command("prune", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(reply["pruned"], 1);
+        let state = engine
+            .design_command("state", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(state["state"]["prunable"], 0);
+        assert_eq!(state["state"]["undo_depth"], 1);
+    }
+
+    #[test]
+    fn design_select_move_save_and_reload_round_trip() {
+        let dir = std::env::temp_dir().join(format!(
+            "sofuu-design-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.design.json");
+        let mut engine = design_engine_with(None, false, Some(path.clone()));
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl);
+
+        engine
+            .design_command("select", &serde_json::json!({ "id": "a" }))
+            .unwrap();
+        engine
+            .design_command("move", &serde_json::json!({ "dx": 12.0, "dy": -4.0 }))
+            .unwrap();
+        engine.tick_and_compile(0.016, &mut dl);
+        let state = engine
+            .design_command("state", &serde_json::json!({}))
+            .unwrap();
+        assert_eq!(state["state"]["dirty"], true);
+        assert_eq!(state["state"]["undo_depth"], 1);
+
+        engine
+            .design_command("save", &serde_json::json!({}))
+            .unwrap();
+        assert!(path.is_file());
+        let loaded = crate::design::DesignDoc::load(&path).unwrap();
+        let device = loaded.doc.merged_device("phone");
+        let over = &device.nodes["root/home/a"];
+        assert_eq!(over.dx, Some(12.0));
+        assert_eq!(over.dy, Some(-4.0));
+
+        engine
+            .design_command("undo", &serde_json::json!({}))
+            .unwrap();
+        engine.tick_and_compile(0.016, &mut dl);
+        // Save keeps undo history; undoing past a save is a dirty document
+        // again, but the override itself is gone.
+        let device = engine.design.as_ref().unwrap().device();
+        assert!(device.nodes.get("root/home/a").and_then(|o| o.dx).is_none());
+        assert_eq!(
+            engine
+                .design_command("state", &serde_json::json!({}))
+                .unwrap()["state"]["redo_depth"],
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -133,7 +133,14 @@ pub struct StrokeInstance {
 
 impl StrokeInstance {
     #[inline]
-    pub const fn solid(p0: [f32; 2], p1: [f32; 2], width: f32, feather: f32, color: u32, clip_id: u32) -> Self {
+    pub const fn solid(
+        p0: [f32; 2],
+        p1: [f32; 2],
+        width: f32,
+        feather: f32,
+        color: u32,
+        clip_id: u32,
+    ) -> Self {
         Self {
             p0,
             p1,
@@ -487,8 +494,12 @@ impl DrawList {
         self.clips.clear();
         self.clip_stack.clear();
         // clip_id 0 is always the full viewport.
-        self.clips
-            .push(ClipRect::new(0.0, 0.0, viewport[0].max(0.0), viewport[1].max(0.0)));
+        self.clips.push(ClipRect::new(
+            0.0,
+            0.0,
+            viewport[0].max(0.0),
+            viewport[1].max(0.0),
+        ));
         self.clip_stack.push(0);
     }
 
@@ -610,6 +621,91 @@ impl DrawList {
         });
     }
 
+    /// Append another list's primitives after this list's painter order,
+    /// remapping its clip ids so both lists share one flat GPU submission.
+    /// Used for the emulator design overlay: the app list stays untouched and
+    /// audited, while the present/capture path submits a merged copy.
+    pub fn append(&mut self, other: &DrawList) {
+        if other.cmds.is_empty() {
+            return;
+        }
+        let mut clip_map: Vec<u32> = Vec::with_capacity(other.clips.len());
+        clip_map.push(0);
+        for clip in other.clips.iter().skip(1) {
+            // Resolve every overlay clip against the full viewport, not against
+            // whichever overlay clip was pushed before it.
+            self.clip_stack.clear();
+            self.clip_stack.push(0);
+            clip_map.push(self.push_clip(*clip));
+        }
+        self.clip_stack.clear();
+        self.clip_stack.push(0);
+        let map_clip = |id: u32| -> u32 { clip_map.get(id as usize).copied().unwrap_or(0) };
+
+        let bases = [
+            self.quads.len() as u32,
+            self.ribbons.len() as u32,
+            self.strokes.len() as u32,
+            self.glyphs.len() as u32,
+            self.sprites.len() as u32,
+            self.effects.len() as u32,
+            self.particles.len() as u32,
+            self.backdrops.len() as u32,
+        ];
+        self.quads.extend(other.quads.iter().cloned().map(|mut q| {
+            q.clip_id = map_clip(q.clip_id);
+            q
+        }));
+        self.ribbons
+            .extend(other.ribbons.iter().cloned().map(|mut r| {
+                r.clip_id = map_clip(r.clip_id);
+                r
+            }));
+        self.strokes
+            .extend(other.strokes.iter().cloned().map(|mut s| {
+                s.clip_id = map_clip(s.clip_id);
+                s
+            }));
+        self.glyphs
+            .extend(other.glyphs.iter().cloned().map(|mut g| {
+                g.clip_id = map_clip(g.clip_id);
+                g
+            }));
+        self.sprites
+            .extend(other.sprites.iter().cloned().map(|mut s| {
+                s.clip_id = map_clip(s.clip_id);
+                s
+            }));
+        self.effects
+            .extend(other.effects.iter().cloned().map(|mut e| {
+                let kind = e.kind_and_clip & 0xffff;
+                let clip = map_clip(e.kind_and_clip >> 16);
+                e.kind_and_clip = kind | (clip << 16);
+                e
+            }));
+        self.particles
+            .extend(other.particles.iter().cloned().map(|mut p| {
+                let shape = p.shape_clip & 0xf;
+                let clip = map_clip(p.shape_clip >> 4);
+                p.shape_clip = shape | (clip << 4);
+                p
+            }));
+        self.backdrops
+            .extend(other.backdrops.iter().cloned().map(|mut b| {
+                b.clip_id = map_clip(b.clip_id);
+                b
+            }));
+        for cmd in &other.cmds {
+            let base = bases.get(cmd.kind as usize).copied().unwrap_or(0);
+            self.cmds.push(DrawCmd {
+                kind: cmd.kind,
+                start: cmd.start + base,
+                count: cmd.count,
+                _pad: 0,
+            });
+        }
+    }
+
     /// Merge a contiguous run of one pipeline into the previous command when
     /// painter order allows it, avoiding one `DrawCmd` per glyph/sprite.
     #[inline]
@@ -662,14 +758,27 @@ mod tests {
         let mut dl = DrawList::new();
         dl.reset([400.0, 300.0]);
         dl.push_quad(QuadInstance::default());
-        dl.push_sprite(SpriteInstance::new([1.0, 2.0, 3.0, 4.0], [0.0, 0.0, 1.0, 1.0]));
-        dl.push_sprite(SpriteInstance::new([5.0, 6.0, 7.0, 8.0], [0.0, 0.0, 1.0, 1.0]));
+        dl.push_sprite(SpriteInstance::new(
+            [1.0, 2.0, 3.0, 4.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ));
+        dl.push_sprite(SpriteInstance::new(
+            [5.0, 6.0, 7.0, 8.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ));
         dl.push_quad(QuadInstance::default());
 
         assert_eq!(dl.sprites.len(), 2);
         assert_eq!(
-            dl.cmds.iter().map(|c| (c.kind, c.start, c.count)).collect::<Vec<_>>(),
-            vec![(DRAW_KIND_QUAD, 0, 1), (DRAW_KIND_SPRITE, 0, 2), (DRAW_KIND_QUAD, 1, 1)]
+            dl.cmds
+                .iter()
+                .map(|c| (c.kind, c.start, c.count))
+                .collect::<Vec<_>>(),
+            vec![
+                (DRAW_KIND_QUAD, 0, 1),
+                (DRAW_KIND_SPRITE, 0, 2),
+                (DRAW_KIND_QUAD, 1, 1)
+            ]
         );
         // The current clip is stamped onto each sprite automatically.
         assert_eq!(dl.sprites[0].clip_id, 0);

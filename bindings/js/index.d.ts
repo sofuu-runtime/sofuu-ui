@@ -1355,7 +1355,15 @@ export type UiFxKind =
   | 'text_scramble'
   | 'typewriter'
   | 'confetti'
-  | 'spark_burst';
+  | 'spark_burst'
+  | 'caret_blink'
+  | 'float'
+  | 'breathe'
+  | 'draw_in'
+  | 'marquee'
+  | 'parallax'
+  | 'hover_lift'
+  | 'press_compress';
 
 /** Exact wire shape of one opt-in effect (`Node.fx`). */
 export interface UiFxSpec {
@@ -1445,6 +1453,14 @@ export interface SofuuFx {
   textShimmer<T extends UiNode>(node: T, opts?: UiFxOptions): T;
 
   shimmer<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  caretBlink<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  float<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  breathe<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  drawIn<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  marquee<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  parallax<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  hoverLift<T extends UiNode>(node: T, opts?: UiFxOptions): T;
+  pressCompress<T extends UiNode>(node: T, opts?: UiFxOptions): T;
   touchRipple<T extends UiNode>(node: T, opts?: UiFxOptions): T;
   borderBeam<T extends UiNode>(node: T, opts?: UiFxOptions): T;
   cursorGlow<T extends UiNode>(node: T, opts?: UiFxOptions): T;
@@ -1480,6 +1496,10 @@ export interface SofuuFx {
     stagger: SofuuFx['stagger'];
     shake: SofuuFx['shake'];
     shared: SofuuFx['shared'];
+    drawIn: SofuuFx['drawIn'];
+    parallax: SofuuFx['parallax'];
+    hoverLift: SofuuFx['hoverLift'];
+    pressCompress: SofuuFx['pressCompress'];
   };
   text: {
     numberRoll: SofuuFx['numberRoll'];
@@ -1493,6 +1513,10 @@ export interface SofuuFx {
     cursorGlow: SofuuFx['cursorGlow'];
     aurora: SofuuFx['aurora'];
     backdropBlur: SofuuFx['backdropBlur'];
+    caretBlink: SofuuFx['caretBlink'];
+    float: SofuuFx['float'];
+    breathe: SofuuFx['breathe'];
+    marquee: SofuuFx['marquee'];
   };
   bursts: {
     ripple: SofuuFx['touchRipple'];
@@ -1503,9 +1527,52 @@ export interface SofuuFx {
   };
 }
 
+/** One catalog action plate: `Dialog`, `Section`, `Artifact`, … */
+export interface UiKitAction {
+  label: string;
+  tone?: UiTone;
+  icon?: string;
+  width?: UiSizeSpec;
+  onClick?: (event: UiEvent) => void;
+}
+
+/**
+ * Shared options for the neutral catalog (`sofuu.uiKit.Heading`, `Field`, …).
+ * Every builder also accepts its own snake_case/camelCase IR props; this
+ * interface only names the cross-component ones so editors complete them.
+ */
+export interface UiKitCatalogOptions {
+  tone?: UiTone;
+  title?: string;
+  subtitle?: string;
+  text?: string;
+  label?: string;
+  value?: string | number;
+  items?: unknown[];
+  lines?: unknown[];
+  actions?: UiKitAction[];
+  density?: 'compact' | 'default' | 'comfortable';
+  width?: UiSizeSpec;
+  gap?: number;
+  padding?: number;
+  active?: number;
+  onClick?: (index: number | undefined, event: UiEvent) => void;
+  onSelect?: (index: number | undefined, event: UiEvent) => void;
+  onChange?: (index: number | undefined, event: UiEvent) => void;
+  onDismiss?: (event: UiEvent) => void;
+  [key: string]: unknown;
+}
+
+/** Body argument accepted by catalog widgets with a primary content slot. */
+export type UiKitBody = string | UiNode | UiNode[] | UiKitCatalogOptions;
+
 export interface SofuuUiKit {
   tokens: {
     tones: Record<string, number>;
+    light: Record<string, number>;
+    dark: Record<string, number>;
+    type: Record<string, number>;
+    density: Record<string, { control: number; row: number }>;
     color(rgb: number, alpha?: number): number;
     tone(name: string, alpha?: number): number;
     radius(value?: number | number[]): [number, number, number, number];
@@ -1585,6 +1652,87 @@ export interface SofuuUiKit {
   Skeleton(id: string, opts?: UiNodeBaseOptions & {
     width?: UiSizeSpec; height?: number; radius?: number; bg?: number; intensity?: number;
   }): UiNodeHandle;
+  /* ── Typography & content ─────────────────────────────────────── */
+  Heading(id: string, props?: UiKitBody): UiNodeHandle;
+  Section(id: string, body?: UiKitBody, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Label(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Caption(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  CodeText(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Kbd(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Blockquote(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Callout(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+
+  /* ── Layout ───────────────────────────────────────────────────── */
+  Page(id: string, body?: UiKitBody, opts?: UiKitCatalogOptions): UiContainerHandle;
+  Cluster(id: string, items?: UiNode[] | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiContainerHandle;
+  SplitPane(id: string, props?: UiKitCatalogOptions): UiContainerHandle;
+  StickyHeader(id: string, body?: UiKitBody, opts?: UiKitCatalogOptions): UiContainerHandle;
+
+  /* ── Data display ─────────────────────────────────────────────── */
+  StatRow(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  Delta(id: string, value?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  KeyValue(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  DescriptionList(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  EmptyState(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  ErrorState(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  LoadingState(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Presence(id: string, label?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Meter(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  Rating(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  AvatarGroup(id: string, names?: string[] | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Timeline(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+
+  /* ── Forms ────────────────────────────────────────────────────── */
+  Field(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  FormActions(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  SearchField(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  NumberField(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  PasswordField(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  OtpField(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  CheckboxGroup(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+  RadioGroup(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+  SwitchRow(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  SliderRow(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  ValidationSummary(id: string, errors?: string[] | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  FileDrop(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+
+  /* ── Navigation ───────────────────────────────────────────────── */
+  Breadcrumb(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiNodeHandle;
+  Pagination(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  Steps(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+  Toolbar(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiNodeHandle;
+  Menu(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+  Tree(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+  Footer(id: string, links?: string[] | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+
+  /* ── Overlays ─────────────────────────────────────────────────── */
+  ConfirmDialog(id: string, body?: UiKitBody, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Drawer(id: string, body?: UiKitBody, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Popover(id: string, body?: UiKitBody, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Tooltip(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Banner(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  CommandPalette(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  ContextMenu(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiNodeHandle;
+
+  /* ── Feedback & status ────────────────────────────────────────── */
+  Alert(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  StatusBar(id: string, label?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  ProgressLine(id: string, label?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  ToastStack(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+  Checklist(id: string, items?: UiKitCatalogOptions['items'], opts?: UiKitCatalogOptions): UiContainerHandle;
+  NotificationBell(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  ConnectionState(id: string, label?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+
+  /* ── Assistant / agent ────────────────────────────────────────── */
+  AgentMessage(id: string, text?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  ToolCall(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  Reasoning(id: string, steps?: string[] | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Composer(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  Citation(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+  DiffBlock(id: string, lines?: UiKitCatalogOptions['lines'], opts?: UiKitCatalogOptions): UiNodeHandle;
+  AgentStatus(id: string, label?: string | UiKitCatalogOptions, opts?: UiKitCatalogOptions): UiNodeHandle;
+  Artifact(id: string, props?: UiKitCatalogOptions): UiNodeHandle;
+
   breakpoint(width: number): 'mobile' | 'tablet' | 'desktop';
   AdaptiveShell(id: string, opts?: UiNodeBaseOptions & {
     width?: number; mode?: 'mobile' | 'tablet' | 'desktop'; title?: string;

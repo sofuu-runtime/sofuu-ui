@@ -152,7 +152,12 @@ pub fn emit_feed(
         color_bottom: theme.surface_1,
         border_color: outer_border,
         shadow_color: outer_shadow,
-        params: [data.border_width, data.shadow_blur, data.shadow_offset_y, 1.0],
+        params: [
+            data.border_width,
+            data.shadow_blur,
+            data.shadow_offset_y,
+            1.0,
+        ],
         clip_id: 0,
         _pad: [0; 3],
     });
@@ -166,7 +171,16 @@ pub fn emit_feed(
 
     if let Some(title) = data.title.as_deref().filter(|t| !t.is_empty()) {
         let fitted = fit_text(atlas, title, 13.5, false, (iw - 60.0).max(24.0));
-        atlas.layout_dl(&fitted, ix, cur_y, 13.5, theme.text_primary, false, None, dl);
+        atlas.layout_dl(
+            &fitted,
+            ix,
+            cur_y,
+            13.5,
+            theme.text_primary,
+            false,
+            None,
+            dl,
+        );
 
         let count_txt = format!("{}", data.items.len());
         let (cw, _) = atlas.measure(&count_txt, 11.0, false);
@@ -188,7 +202,17 @@ pub fn emit_feed(
     let body_h = (rect.y + rect.h - 10.0 - cur_y).max(20.0);
     if data.items.is_empty() {
         let msg = data.empty_text.as_deref().unwrap_or("No events recorded");
-        atlas.layout_centered(msg, ix, cur_y, iw, body_h, 12.0, theme.text_muted, false, dl);
+        atlas.layout_centered(
+            msg,
+            ix,
+            cur_y,
+            iw,
+            body_h,
+            12.0,
+            theme.text_muted,
+            false,
+            dl,
+        );
         dl.pop_clip();
         return;
     }
@@ -196,12 +220,22 @@ pub fn emit_feed(
     let seq_key = format!("feed_seq::{id}");
     let prev_seq = springs.get(&seq_key, "seq", data.update_seq as f32);
     let pulse_target = if (data.update_seq as f32 - prev_seq).abs() >= 0.5 {
-        springs.animate(&seq_key, "seq", data.update_seq as f32, SpringConfig::SNAPPY);
+        springs.animate(
+            &seq_key,
+            "seq",
+            data.update_seq as f32,
+            SpringConfig::SNAPPY,
+        );
         1.0
     } else {
         0.0
     };
-    let pulse_t = springs.animate(&format!("feed::{id}"), "pulse", pulse_target, SpringConfig::GENTLE);
+    let pulse_t = springs.animate(
+        &format!("feed::{id}"),
+        "pulse",
+        pulse_target,
+        SpringConfig::GENTLE,
+    );
 
     let item_gap = 6.0;
     let mut item_heights = Vec::with_capacity(data.items.len());
@@ -349,15 +383,7 @@ pub fn emit_feed(
                         _pad: [0; 3],
                     });
                     atlas.layout_centered(
-                        &fitted_b,
-                        title_x,
-                        pill_y,
-                        pill_w,
-                        pill_h,
-                        10.0,
-                        tone_col,
-                        false,
-                        dl,
+                        &fitted_b, title_x, pill_y, pill_w, pill_h, 10.0, tone_col, false, dl,
                     );
                     title_x += pill_w + 8.0;
                 }

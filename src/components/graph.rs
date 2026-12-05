@@ -168,7 +168,12 @@ pub fn emit_graph(
         color_bottom: theme.surface_1,
         border_color: outer_border,
         shadow_color: outer_shadow,
-        params: [data.border_width, data.shadow_blur, data.shadow_offset_y, 1.0],
+        params: [
+            data.border_width,
+            data.shadow_blur,
+            data.shadow_offset_y,
+            1.0,
+        ],
         clip_id: 0,
         _pad: [0; 3],
     });
@@ -182,7 +187,16 @@ pub fn emit_graph(
 
     if let Some(title) = data.title.as_deref().filter(|t| !t.is_empty()) {
         let fitted = fit_text(atlas, title, 13.5, false, (iw - 76.0).max(24.0));
-        atlas.layout_dl(&fitted, ix, cur_y, 13.5, theme.text_primary, false, None, dl);
+        atlas.layout_dl(
+            &fitted,
+            ix,
+            cur_y,
+            13.5,
+            theme.text_primary,
+            false,
+            None,
+            dl,
+        );
 
         let stat_txt = format!("{}n / {}e", data.nodes.len(), data.edges.len());
         let (sw, _) = atlas.measure(&stat_txt, 11.0, false);
@@ -250,7 +264,11 @@ pub fn emit_graph(
 
     let positions = solve_graph_layout(&data.nodes, &data.edges);
     let max_cols = positions.values().map(|p| p.layer).max().unwrap_or(0) + 1;
-    let max_rows = positions.values().map(|p| p.rows_in_layer).max().unwrap_or(1);
+    let max_rows = positions
+        .values()
+        .map(|p| p.rows_in_layer)
+        .max()
+        .unwrap_or(1);
 
     let node_w = ((canvas_rect.w - 24.0) / (max_cols as f32 * 1.38).max(1.0)).clamp(74.0, 152.0);
     let has_subs = data
@@ -301,9 +319,11 @@ pub fn emit_graph(
             continue;
         };
 
-        let edge_tone = edge
-            .tone
-            .unwrap_or(if edge.active { Tone::Info } else { Tone::Neutral });
+        let edge_tone = edge.tone.unwrap_or(if edge.active {
+            Tone::Info
+        } else {
+            Tone::Neutral
+        });
         let base_col = if edge_tone == Tone::Neutral {
             scale_alpha(theme.text_muted, 0.55)
         } else {
@@ -317,7 +337,11 @@ pub fn emit_graph(
             SpringConfig::GENTLE,
         );
         let stroke_col = if edge.active {
-            lerp_rgba8(scale_alpha(base_col, 0.65), base_col, 0.35 + active_t * 0.65)
+            lerp_rgba8(
+                scale_alpha(base_col, 0.65),
+                base_col,
+                0.35 + active_t * 0.65,
+            )
         } else {
             base_col
         };
@@ -346,7 +370,9 @@ pub fn emit_graph(
         for step in 1..=segs {
             let t = step as f32 / segs as f32;
             let pt = cubic_bezier(p0, c1, c2, p1, t);
-            dl.push_stroke(StrokeInstance::solid(prev, pt, stroke_w, 0.9, stroke_col, 0));
+            dl.push_stroke(StrokeInstance::solid(
+                prev, pt, stroke_w, 0.9, stroke_col, 0,
+            ));
             prev = pt;
         }
 
@@ -364,8 +390,12 @@ pub fn emit_graph(
         let tip = p1;
         let left = [tip[0] - ux * ah + nx * aw, tip[1] - uy * ah + ny * aw];
         let right = [tip[0] - ux * ah - nx * aw, tip[1] - uy * ah - ny * aw];
-        dl.push_stroke(StrokeInstance::solid(left, tip, stroke_w, 0.85, stroke_col, 0));
-        dl.push_stroke(StrokeInstance::solid(right, tip, stroke_w, 0.85, stroke_col, 0));
+        dl.push_stroke(StrokeInstance::solid(
+            left, tip, stroke_w, 0.85, stroke_col, 0,
+        ));
+        dl.push_stroke(StrokeInstance::solid(
+            right, tip, stroke_w, 0.85, stroke_col, 0,
+        ));
 
         if let Some(lbl) = edge.label.as_deref().filter(|l| !l.is_empty()) {
             let mid = cubic_bezier(p0, c1, c2, p1, 0.5);
@@ -392,7 +422,11 @@ pub fn emit_graph(
                     pw,
                     ph,
                     9.5,
-                    if edge.active { stroke_col } else { theme.text_secondary },
+                    if edge.active {
+                        stroke_col
+                    } else {
+                        theme.text_secondary
+                    },
                     false,
                     dl,
                 );
@@ -495,7 +529,16 @@ pub fn emit_graph(
             }
         }
         let py = atlas.centered_pen_y(nr.y, nr.h, 11.5);
-        atlas.layout_dl(&fitted_lbl, text_x, py, 11.5, theme.text_primary, false, None, dl);
+        atlas.layout_dl(
+            &fitted_lbl,
+            text_x,
+            py,
+            11.5,
+            theme.text_primary,
+            false,
+            None,
+            dl,
+        );
     }
 
     dl.pop_clip();

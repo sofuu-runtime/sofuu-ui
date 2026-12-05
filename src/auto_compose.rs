@@ -283,7 +283,11 @@ fn build_approval(kind: &str, payload: &JsonMap<String, JsonValue>) -> Option<Js
         .unwrap_or("");
     let args_preview = payload
         .get("args")
-        .map(|v| v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| v.to_string())
+        })
         .unwrap_or_default();
     let mode = payload
         .get("mode")
@@ -506,7 +510,17 @@ impl AutoComposer {
         }
         if matches!(
             ev.kind.as_str(),
-            "start" | "plan" | "think" | "thought" | "tool" | "tool_result" | "llm" | "delegate" | "answer" | "stop" | "error"
+            "start"
+                | "plan"
+                | "think"
+                | "thought"
+                | "tool"
+                | "tool_result"
+                | "llm"
+                | "delegate"
+                | "answer"
+                | "stop"
+                | "error"
         ) {
             self.steps += 1;
         }
@@ -529,7 +543,11 @@ impl AutoComposer {
         patches.push(ScenePatch::SetGraph {
             id: "auto_graph".to_string(),
             title: None,
-            nodes: self.graph_order.iter().filter_map(|id| self.graph_nodes.get(id).cloned()).collect(),
+            nodes: self
+                .graph_order
+                .iter()
+                .filter_map(|id| self.graph_nodes.get(id).cloned())
+                .collect(),
             edges: self.graph_edges.clone(),
             selected_node: None,
         });
@@ -746,10 +764,21 @@ impl AutoComposer {
             } else {
                 "supervisor".to_string()
             };
-            self.upsert_graph_node(id.clone(), name.clone(), Some(sub), if is_leaf { tone } else { Tone::Info });
+            self.upsert_graph_node(
+                id.clone(),
+                name.clone(),
+                Some(sub),
+                if is_leaf { tone } else { Tone::Info },
+            );
             if idx > 0 {
                 let prev = format!("ag:{}", chain[idx - 1]);
-                self.upsert_graph_edge(prev, id, Some("delegate".to_string()), is_leaf, Some(Tone::Info));
+                self.upsert_graph_edge(
+                    prev,
+                    id,
+                    Some("delegate".to_string()),
+                    is_leaf,
+                    Some(Tone::Info),
+                );
             }
         }
 
@@ -757,7 +786,10 @@ impl AutoComposer {
             if !tool.is_empty() {
                 let ag_id = format!(
                     "ag:{}",
-                    chain.last().map(String::as_str).unwrap_or(&self.active_agent)
+                    chain
+                        .last()
+                        .map(String::as_str)
+                        .unwrap_or(&self.active_agent)
                 );
                 let tool_id = format!("tl:{tool}");
                 let active = ev.kind == "tool" || ev.kind == "approval_request";
@@ -784,7 +816,8 @@ impl AutoComposer {
                 if let Some(old_id) = self.graph_order.first().cloned() {
                     self.graph_order.remove(0);
                     self.graph_nodes.remove(&old_id);
-                    self.graph_edges.retain(|e| e.from != old_id && e.to != old_id);
+                    self.graph_edges
+                        .retain(|e| e.from != old_id && e.to != old_id);
                 }
             }
             self.graph_order.push(id.clone());
@@ -1009,7 +1042,11 @@ mod tests {
         }
 
         // Verify HITL bar became visible and trigger stats apply cleanly.
-        let hitl = engine.scene.root.find_mut("auto_hitl_bar").expect("hitl bar exists");
+        let hitl = engine
+            .scene
+            .root
+            .find_mut("auto_hitl_bar")
+            .expect("hitl bar exists");
         assert!(hitl.visible);
 
         let t_patches = ac.update_triggers(&[AutoTriggerStat {
@@ -1031,7 +1068,11 @@ mod tests {
         for p in ac.clear_approval("ap-1") {
             assert!(engine.apply_patch(p));
         }
-        let hitl_after = engine.scene.root.find_mut("auto_hitl_bar").expect("hitl bar exists");
+        let hitl_after = engine
+            .scene
+            .root
+            .find_mut("auto_hitl_bar")
+            .expect("hitl bar exists");
         assert!(!hitl_after.visible);
 
         // Compile frame at both wide desktop and narrow mobile sizes without panics or underflow.

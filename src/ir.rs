@@ -306,6 +306,14 @@ const fn default_rich_size() -> f32 {
     14.0
 }
 
+const fn default_text_weight() -> u16 {
+    400
+}
+
+const fn is_default_text_weight(weight: &u16) -> bool {
+    *weight == 400
+}
+
 /// One named route inside a `NavStack`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NavRoute {
@@ -583,7 +591,28 @@ pub struct Node {
     /// field they are typing into.
     #[serde(default)]
     pub preserve_focus: bool,
+    /// Emulator design-mode identity. Set by the design projection; never
+    /// authored by apps and never serialized to the scene JSON.
+    #[serde(skip)]
+    pub design_key: Option<String>,
+    /// Emulator design-mode post-layout translation in logical points.
+    #[serde(default, skip_serializing_if = "is_zero_offset")]
+    pub design_offset: [f32; 2],
+    /// Emulator design-mode paint-only hide. The node keeps its layout space
+    /// (so siblings do not jump) but emits no draw/hit content.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub design_hidden: bool,
     pub kind: NodeKind,
+}
+
+#[inline]
+fn is_zero_offset(offset: &[f32; 2]) -> bool {
+    offset[0] == 0.0 && offset[1] == 0.0
+}
+
+#[inline]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Node {
@@ -600,6 +629,9 @@ impl Node {
             fx: Vec::new(),
             layout: LayoutHints::default(),
             preserve_focus: false,
+            design_key: None,
+            design_offset: [0.0, 0.0],
+            design_hidden: false,
             kind,
         }
     }
@@ -653,23 +685,60 @@ impl Node {
         match &self.kind {
             NodeKind::Container { children, .. }
             | NodeKind::Grid { children, .. }
-            | NodeKind::Stack { children, .. } => {
-                children.iter().find_map(|c| c.find(id))
-            }
+            | NodeKind::Stack { children, .. } => children.iter().find_map(|c| c.find(id)),
             NodeKind::Tabs { items, .. } => items.iter().find_map(|i| i.child.find(id)),
             NodeKind::Surface { child, .. }
             | NodeKind::SafeArea { child, .. }
             | NodeKind::Overlay { child, .. }
             | NodeKind::Pressable { child, .. }
             | NodeKind::Draggable { child, .. } => child.as_deref().and_then(|c| c.find(id)),
-            NodeKind::NavStack { routes, .. } => {
-                routes.iter().find_map(|r| r.child.find(id))
-            }
+            NodeKind::NavStack { routes, .. } => routes.iter().find_map(|r| r.child.find(id)),
             NodeKind::ListView(list) => list.items.iter().find_map(|i| i.child.find(id)),
-            NodeKind::Disclosure { header, body, .. } => {
-                header.find(id).or_else(|| body.find(id))
-            }
+            NodeKind::Disclosure { header, body, .. } => header.find(id).or_else(|| body.find(id)),
             _ => None,
+        }
+    }
+
+    /// Visit this node and every layout/paint descendant mutably.
+    pub fn visit_mut(&mut self, f: &mut impl FnMut(&mut Node)) {
+        f(self);
+        match &mut self.kind {
+            NodeKind::Container { children, .. }
+            | NodeKind::Grid { children, .. }
+            | NodeKind::Stack { children, .. } => {
+                for child in children {
+                    child.visit_mut(f);
+                }
+            }
+            NodeKind::Tabs { items, .. } => {
+                for item in items {
+                    item.child.visit_mut(f);
+                }
+            }
+            NodeKind::Surface { child, .. }
+            | NodeKind::SafeArea { child, .. }
+            | NodeKind::Overlay { child, .. }
+            | NodeKind::Pressable { child, .. }
+            | NodeKind::Draggable { child, .. } => {
+                if let Some(child) = child {
+                    child.visit_mut(f);
+                }
+            }
+            NodeKind::NavStack { routes, .. } => {
+                for route in routes {
+                    route.child.visit_mut(f);
+                }
+            }
+            NodeKind::ListView(list) => {
+                for item in &mut list.items {
+                    item.child.visit_mut(f);
+                }
+            }
+            NodeKind::Disclosure { header, body, .. } => {
+                header.visit_mut(f);
+                body.visit_mut(f);
+            }
+            _ => {}
         }
     }
 
@@ -787,10 +856,7 @@ pub enum NodeKind {
         children: Vec<Node>,
     },
     /// Interactive segmented tab view with animated active pill indicator.
-    Tabs {
-        active: usize,
-        items: Vec<TabItem>,
-    },
+    Tabs { active: usize, items: Vec<TabItem> },
     /// Elevated or interactive card/panel box (supports hover/click springs when `interactive = true`).
     Surface {
         style: BoxStyle,
@@ -804,12 +870,18 @@ pub enum NodeKind {
         color: Option<u32>,
         mono: bool,
         wrap: bool,
+        #[serde(
+            default = "default_text_weight",
+            skip_serializing_if = "is_default_text_weight"
+        )]
+        weight: u16,
+        /// Optional face override (`roboto` for platform chrome); `mono` wins
+        /// when set so existing scenes keep their tabular numbers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        family: Option<crate::text::FontFamily>,
     },
     /// Hairline horizontal separator.
-    Rule {
-        thickness: f32,
-        color: Option<u32>,
-    },
+    Rule { thickness: f32, color: Option<u32> },
     /// Flexible empty spacer.
     Spacer,
     /// Borderless, shadowless single icon showing Sun in Light mode and Crescent Moon in Dark mode.
@@ -818,10 +890,7 @@ pub enum NodeKind {
         size: f32,
     },
     /// Animated pill option group (e.g. timeframes, view variants).
-    Segmented {
-        active: usize,
-        options: Vec<String>,
-    },
+    Segmented { active: usize, options: Vec<String> },
     /// Borderless, shadowless pill action button.
     Button {
         label: String,
@@ -1069,11 +1138,7 @@ impl Scene {
             }
             ScenePatch::SetTab { id, active } => {
                 if let Some(node) = self.root.find_mut(&id) {
-                    if let NodeKind::Tabs {
-                        active: cur,
-                        items,
-                    } = &mut node.kind
-                    {
+                    if let NodeKind::Tabs { active: cur, items } = &mut node.kind {
                         if !items.is_empty() {
                             let clamped = active.min(items.len() - 1);
                             if *cur != clamped {
@@ -1200,7 +1265,11 @@ impl Scene {
             }
             ScenePatch::SetSegmented { id, active } => {
                 if let Some(node) = self.root.find_mut(&id) {
-                    if let NodeKind::Segmented { active: cur, options } = &mut node.kind {
+                    if let NodeKind::Segmented {
+                        active: cur,
+                        options,
+                    } = &mut node.kind
+                    {
                         if !options.is_empty() {
                             let clamped = active.min(options.len() - 1);
                             if *cur != clamped {
@@ -1296,11 +1365,7 @@ impl Scene {
                 }
                 false
             }
-            ScenePatch::SetSelect {
-                id,
-                selected,
-                open,
-            } => {
+            ScenePatch::SetSelect { id, selected, open } => {
                 if let Some(node) = self.root.find_mut(&id) {
                     if let NodeKind::Select {
                         options,
@@ -1353,7 +1418,8 @@ impl Scene {
                     let clamped = value.clamp(0.0, 1.0);
                     let mut changed = false;
                     for spec in &mut node.fx {
-                        if spec.kind == FxKind::VoiceOrb && (spec.amplitude - clamped).abs() > 1e-4 {
+                        if spec.kind == FxKind::VoiceOrb && (spec.amplitude - clamped).abs() > 1e-4
+                        {
                             spec.amplitude = clamped;
                             changed = true;
                         }
@@ -1625,10 +1691,7 @@ impl Scene {
             ScenePatch::SetSlider { id, value } => {
                 if let Some(node) = self.root.find_mut(&id) {
                     if let NodeKind::Slider(data) = &mut node.kind {
-                        let v = value.clamp(
-                            data.min.min(data.max),
-                            data.min.max(data.max),
-                        );
+                        let v = value.clamp(data.min.min(data.max), data.min.max(data.max));
                         if (data.value - v).abs() > 1e-6 {
                             data.value = v;
                             return true;
@@ -1705,10 +1768,7 @@ impl Scene {
             }
             ScenePatch::SetNavProgress { id, progress } => {
                 if let Some(node) = self.root.find_mut(&id) {
-                    if let NodeKind::NavStack {
-                        progress: old, ..
-                    } = &mut node.kind
-                    {
+                    if let NodeKind::NavStack { progress: old, .. } = &mut node.kind {
                         let p = progress.clamp(0.0, 1.0);
                         if (*old - p).abs() > 1e-4 {
                             *old = p;
@@ -1847,16 +1907,39 @@ fn find_plot_series_mut<'a>(
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ScenePatch {
     ReplaceScene(Scene),
-    SetTheme { mode: ThemeMode },
-    SetText { id: String, content: String },
-    SetVisible { id: String, visible: bool },
-    SetTab { id: String, active: usize },
-    SetSegmented { id: String, active: usize },
-    SetSwitch { id: String, checked: bool },
+    SetTheme {
+        mode: ThemeMode,
+    },
+    SetText {
+        id: String,
+        content: String,
+    },
+    SetVisible {
+        id: String,
+        visible: bool,
+    },
+    SetTab {
+        id: String,
+        active: usize,
+    },
+    SetSegmented {
+        id: String,
+        active: usize,
+    },
+    SetSwitch {
+        id: String,
+        checked: bool,
+    },
     /// Set a `Checkbox`/`Radio` checked state.
-    SetChecked { id: String, checked: bool },
+    SetChecked {
+        id: String,
+        checked: bool,
+    },
     /// Expand/collapse a `Disclosure` section.
-    SetDisclosureOpen { id: String, open: bool },
+    SetDisclosureOpen {
+        id: String,
+        open: bool,
+    },
     /// Select one `Select` option (and optionally close the menu).
     SetSelect {
         id: String,
@@ -1864,9 +1947,16 @@ pub enum ScenePatch {
         #[serde(default)]
         open: Option<bool>,
     },
-    SetInput { id: String, value: String },
+    SetInput {
+        id: String,
+        value: String,
+    },
     /// Move both handles of a `RangeSlider` (clamped and ordered by the engine).
-    SetRangeSlider { id: String, low: f32, high: f32 },
+    SetRangeSlider {
+        id: String,
+        low: f32,
+        high: f32,
+    },
     /// Set a `Progress` fraction `0.0..=1.0` (and optionally clear `indeterminate`).
     SetProgress {
         id: String,
@@ -1875,9 +1965,16 @@ pub enum ScenePatch {
         indeterminate: Option<bool>,
     },
     /// Attach/replace a node's opt-in effect list (`sofuu.fx`).
-    SetFx { id: String, #[serde(default)] fx: Vec<FxSpec> },
+    SetFx {
+        id: String,
+        #[serde(default)]
+        fx: Vec<FxSpec>,
+    },
     /// Update a `voice_orb` amplitude without rebuilding the scene.
-    SetFxAmplitude { id: String, value: f32 },
+    SetFxAmplitude {
+        id: String,
+        value: f32,
+    },
     /// Fire an impulse effect (`confetti`, `spark_burst`, `shake`) at a target/origin.
     FxTrigger {
         #[serde(default)]
@@ -1892,24 +1989,45 @@ pub enum ScenePatch {
         #[serde(default)]
         seed: Option<u32>,
     },
-    SortTable { id: String, col_index: usize },
-    SelectTableRow { id: String, row_id: Option<String> },
+    SortTable {
+        id: String,
+        col_index: usize,
+    },
+    SelectTableRow {
+        id: String,
+        row_id: Option<String>,
+    },
     AppendFeedItem {
         id: String,
         item: FeedItem,
         #[serde(default)]
         max_items: Option<usize>,
     },
-    SelectGraphNode { id: String, node_id: Option<String> },
-    SetGraphNodeTone { id: String, node_id: String, tone: Tone },
-    SetGraphEdgeActive { id: String, from: String, to: String, active: bool },
+    SelectGraphNode {
+        id: String,
+        node_id: Option<String>,
+    },
+    SetGraphNodeTone {
+        id: String,
+        node_id: String,
+        tone: Tone,
+    },
+    SetGraphEdgeActive {
+        id: String,
+        from: String,
+        to: String,
+        active: bool,
+    },
     SetCode {
         id: String,
         content: String,
         #[serde(default)]
         highlights: Option<Vec<CodeHighlight>>,
     },
-    ReplaceNode { id: String, node: Node },
+    ReplaceNode {
+        id: String,
+        node: Node,
+    },
     /// Replace a table's rows while preserving `sort_col`/`sort_dir` and the
     /// engine's kinetic scroll state. `selected_row` omitted = keep selection.
     SetTableRows {
@@ -1945,7 +2063,10 @@ pub enum ScenePatch {
     },
     /// Replace the children of a container or grid, keeping its id, gap,
     /// alignment, fold width, padding and style untouched.
-    SetChildren { id: String, children: Vec<Node> },
+    SetChildren {
+        id: String,
+        children: Vec<Node>,
+    },
     UpdateStat {
         id: String,
         #[serde(default)]
@@ -2105,10 +2226,9 @@ mod tests {
             other => panic!("unexpected kind {other:?}"),
         }
 
-        let area: TextAreaData = serde_json::from_str(
-            r#"{"value":"","placeholder":"Note","rows":2,"tone":"neutral"}"#,
-        )
-        .expect("legacy textarea");
+        let area: TextAreaData =
+            serde_json::from_str(r#"{"value":"","placeholder":"Note","rows":2,"tone":"neutral"}"#)
+                .expect("legacy textarea");
         assert_eq!(area.keyboard, KeyboardHint::Text);
     }
 
@@ -2159,14 +2279,19 @@ mod tests {
         };
         assert_eq!(table.sort_col, Some(0));
         assert_eq!(table.sort_dir, TableSortDir::Desc);
-        let values: Vec<&str> = table.rows.iter().map(|r| r.cells[0].text.as_str()).collect();
+        let values: Vec<&str> = table
+            .rows
+            .iter()
+            .map(|r| r.cells[0].text.as_str())
+            .collect();
         assert_eq!(values, vec!["9", "5", "1"]);
 
         // Selected-row is only touched when the patch asks for it.
         assert_eq!(table.selected_row, None);
-        let select: ScenePatch =
-            serde_json::from_str(r#"{"op":"set_table_rows","id":"tbl","rows":[],"selected_row":"d"}"#)
-                .expect("selected_row json");
+        let select: ScenePatch = serde_json::from_str(
+            r#"{"op":"set_table_rows","id":"tbl","rows":[],"selected_row":"d"}"#,
+        )
+        .expect("selected_row json");
         assert!(scene.apply_patch(select));
         let NodeKind::Table(table) = &scene.root.find_mut("tbl").unwrap().kind else {
             panic!("table missing");
@@ -2249,8 +2374,13 @@ mod tests {
         )
         .expect("set_children json");
         assert!(scene.apply_patch(patch));
-        let NodeKind::Grid { gap, columns, min_col_width, children, .. } =
-            &scene.root.find_mut("g").unwrap().kind
+        let NodeKind::Grid {
+            gap,
+            columns,
+            min_col_width,
+            children,
+            ..
+        } = &scene.root.find_mut("g").unwrap().kind
         else {
             panic!("grid missing");
         };

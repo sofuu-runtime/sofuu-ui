@@ -116,7 +116,14 @@ mod tests {
     fn icons_emit_sdf_sprites_with_tint_and_centering() {
         let icons = IconAtlas::builtin();
         let mut dl = DrawList::new();
-        assert!(emit_icon(&icons, "search", rect(), 16.0, 0xff00ff00, &mut dl));
+        assert!(emit_icon(
+            &icons,
+            "search",
+            rect(),
+            16.0,
+            0xff00ff00,
+            &mut dl
+        ));
         assert_eq!(dl.sprites.len(), 1);
         let s = dl.sprites[0];
         assert_eq!(s.flags, SPRITE_FLAG_SDF);
@@ -127,7 +134,14 @@ mod tests {
         assert_eq!(s.rect[3], 16.0);
         assert!((s.rect[0] - 22.0).abs() < 0.001);
         assert!((s.rect[1] - 27.0).abs() < 0.001);
-        assert!(!emit_icon(&icons, "definitely-not-an-icon", rect(), 16.0, 0, &mut dl));
+        assert!(!emit_icon(
+            &icons,
+            "definitely-not-an-icon",
+            rect(),
+            16.0,
+            0,
+            &mut dl
+        ));
     }
 
     #[test]
