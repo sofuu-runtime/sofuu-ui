@@ -367,6 +367,7 @@ layout(location = 2) in vec4 i_uv;
 layout(location = 3) in uint i_color;
 layout(location = 4) in float i_px_range;
 layout(location = 5) in uint i_clip_id;
+layout(location = 6) in uint i_flags;
 
 uniform vec2 u_viewport_size;
 
@@ -375,6 +376,7 @@ out vec2 v_uv;
 out vec4 v_color;
 out float v_px_range;
 flat out uint v_clip_id;
+flat out uint v_flags;
 
 vec4 unpack_rgba8(uint c) {
     return vec4(
@@ -405,6 +407,7 @@ void main() {
     v_color = unpack_rgba8(i_color);
     v_px_range = i_px_range;
     v_clip_id = i_clip_id;
+    v_flags = i_flags;
 }
 #else
 in vec2 v_logical_pos;
@@ -412,6 +415,7 @@ in vec2 v_uv;
 in vec4 v_color;
 in float v_px_range;
 flat in uint v_clip_id;
+flat in uint v_flags;
 
 uniform vec2 u_atlas_size;
 
@@ -420,6 +424,7 @@ layout(std140) uniform ClipsBlock {
 };
 
 uniform sampler2D u_atlas;
+uniform sampler2DArray u_emoji;
 
 out vec4 o_color;
 
@@ -432,6 +437,15 @@ bool clip_discard(vec2 logical_pos, uint clip_id) {
 void main() {
     if (clip_discard(v_logical_pos, v_clip_id)) {
         discard;
+    }
+    if ((v_flags & 1u) != 0u) {
+        vec4 emoji = texture(u_emoji, vec3(v_uv, float(v_flags >> 8u)));
+        float a = emoji.a * v_color.a;
+        if (a <= 0.002) {
+            discard;
+        }
+        o_color = vec4(emoji.rgb * v_color.a, a);
+        return;
     }
     float sd = texture(u_atlas, v_uv).r - 0.5;
     vec2 unit_range = vec2(v_px_range) / max(u_atlas_size, vec2(1.0));

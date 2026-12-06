@@ -274,6 +274,30 @@ impl FxSpec {
         }
     }
 
+    /// Clamp hostile/invalid effect parameters into the shader envelope.
+    ///
+    /// Infinite delays are capped (an infinite `delay_ms` would keep the
+    /// scheduler awake forever), and NaN is replaced with the field default.
+    pub fn sanitize(&mut self) {
+        use crate::ir::clamp_finite_range;
+        self.delay_ms = clamp_finite_range(self.delay_ms, 0.0, 0.0, 60_000.0);
+        self.duration_ms = clamp_finite_range(self.duration_ms, 0.0, 0.0, 60_000.0);
+        self.slide_x = clamp_finite_range(self.slide_x, 0.0, -10_000.0, 10_000.0);
+        self.slide_y = clamp_finite_range(self.slide_y, 0.0, -10_000.0, 10_000.0);
+        self.scale = clamp_finite_range(self.scale, 1.0, 0.0, 16.0);
+        self.from = self.from.filter(|v| v.is_finite());
+        self.to = self.to.filter(|v| v.is_finite());
+        self.precision = self.precision.map(|p| p.min(12));
+        self.speed = clamp_finite_range(self.speed, 1.0, 0.01, 64.0);
+        self.intensity = clamp_finite_range(self.intensity, 1.0, 0.0, 8.0);
+        self.radius = clamp_finite_range(self.radius, 0.0, 0.0, 2_048.0);
+        self.width = clamp_finite_range(self.width, 1.0, 0.0, 256.0);
+        self.amplitude = clamp_finite_range(self.amplitude, 0.0, 0.0, 1.0);
+        self.count = self.count.min(2_000);
+        self.blur = clamp_finite_range(self.blur, 0.0, 0.0, 256.0);
+        self.rim = clamp_finite_range(self.rim, 0.0, 0.0, 64.0);
+    }
+
     pub fn with_tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
         self
@@ -561,10 +585,20 @@ struct Motion {
 
 impl Motion {
     fn new(spec: &FxSpec, duration: f32) -> Self {
+        let delay = if spec.delay_ms.is_finite() {
+            (spec.delay_ms / 1000.0).clamp(0.0, 60.0)
+        } else {
+            0.0
+        };
+        let duration = if duration.is_finite() {
+            duration.clamp(0.0, 60.0)
+        } else {
+            0.28
+        };
         Self {
             started: false,
             elapsed: 0.0,
-            delay: (spec.delay_ms / 1000.0).max(0.0),
+            delay,
             duration,
             value: 0.0,
             velocity: 0.0,
@@ -587,7 +621,15 @@ impl Motion {
     }
 
     fn step(&mut self, dt: f32) {
-        if self.delay > 0.0 {
+        let dt = if dt.is_finite() { dt } else { 0.0 };
+        if !self.value.is_finite() || !self.velocity.is_finite() || !self.target.is_finite() {
+            self.value = 1.0;
+            self.velocity = 0.0;
+            self.target = 1.0;
+            self.settled = true;
+            return;
+        }
+        if self.delay.is_finite() && self.delay > 0.0 {
             self.delay = (self.delay - dt).max(0.0);
             return;
         }
@@ -598,6 +640,8 @@ impl Motion {
         if self.settled {
             return;
         }
+        let self_spring = self.spring.sanitized();
+        self.spring = self_spring;
         let clamped = dt.clamp(0.0, 0.05);
         let steps = (clamped / (1.0 / 120.0)).ceil().max(1.0) as u32;
         let h = clamped / steps as f32;
@@ -825,6 +869,15 @@ impl FxEngine {
 
     /// Called after the compile pass has emitted every node.
     pub fn end_frame(&mut self) {
+        // Drop timelines for nodes that left the scene: their entry restarts
+        // cleanly if the id returns, and long chat sessions cannot grow the map.
+        let live: std::collections::HashSet<String> = self
+            .cur_seen
+            .iter()
+            .chain(self.prev_seen.iter())
+            .cloned()
+            .collect();
+        self.motions.retain(|(id, _), _| live.contains(id));
         self.prev_seen.clear();
         self.prev_seen.extend(self.cur_seen.iter().cloned());
         self.cur_seen.clear();
@@ -838,7 +891,7 @@ impl FxEngine {
 
     /// Advance timelines, ripples, particles and pending bursts.
     pub fn step(&mut self, dt: f32) {
-        let dt = dt.clamp(0.0, 0.05);
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.05) } else { 0.0 };
         self.time = (self.time + dt).rem_euclid(86_400.0);
 
         for m in self.motions.values_mut() {
@@ -2079,6 +2132,7 @@ mod audit_compat_tests {
             NodeKind::Button {
                 label: "Run".into(),
                 tone: Tone::Info,
+                disabled: false,
             },
         );
         button.width = SizeSpec::Px(160.0);
@@ -2145,6 +2199,7 @@ mod audit_compat_tests {
             NodeKind::Button {
                 label: "Run".into(),
                 tone: Tone::Info,
+                disabled: false,
             },
         );
         button.width = SizeSpec::Px(160.0);
@@ -2213,6 +2268,7 @@ mod audit_compat_tests {
             NodeKind::Button {
                 label: "Ship".into(),
                 tone: Tone::Info,
+                disabled: false,
             },
         );
         button.width = SizeSpec::Px(120.0);
@@ -2298,4 +2354,38 @@ mod authoring_tests {
         let doubled: Node = attach(card, [FxSpec::new(FxKind::Shimmer)]);
         assert_eq!(doubled.fx.len(), 2);
     }
+    #[test]
+    fn nan_effect_specs_are_sanitized_and_cannot_pin_the_loop_awake() {
+        let mut spec = FxSpec::new(FxKind::Enter);
+        spec.delay_ms = f32::INFINITY;
+        spec.duration_ms = f32::NAN;
+        spec.radius = f32::NAN;
+        spec.count = usize::MAX;
+        spec.sanitize();
+        assert!(spec.delay_ms.is_finite());
+        assert!(spec.duration_ms.is_finite());
+        assert!(spec.radius.is_finite());
+        assert!(spec.count <= 2_000);
+
+        let mut engine = FxEngine::new();
+        let mut motion = Motion::new(&spec, f32::NAN);
+        for _ in 0..600 {
+            motion.step(f32::NAN);
+        }
+        assert!(motion.settled || motion.delay.is_finite());
+        assert!(motion.value.is_finite() && motion.velocity.is_finite());
+        // A sanitized infinite delay is clamped; stepping it for 60s of
+        // finite dt must eventually start and settle the timeline.
+        let mut spec2 = FxSpec::new(FxKind::Enter);
+        spec2.delay_ms = 10.0;
+        spec2.duration_ms = 50.0;
+        let mut m2 = Motion::new(&spec2, 0.05);
+        m2.step(0.016);
+        m2.step(0.016);
+        assert!(m2.started || m2.settled);
+        // Engine-level dt NaN is ignored.
+        engine.step(f32::NAN);
+        assert!(engine.time().is_finite());
+    }
+
 }

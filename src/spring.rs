@@ -38,6 +38,30 @@ impl SpringConfig {
         damping: 26.8,
         epsilon: 0.002,
     };
+
+    /// Clamp hostile or corrupted tuning into the stable integrator envelope.
+    pub fn sanitized(self) -> Self {
+        let stiffness = if self.stiffness.is_finite() {
+            self.stiffness.max(1.0)
+        } else {
+            Self::UI_DEFAULT.stiffness
+        };
+        let damping = if self.damping.is_finite() {
+            self.damping.max(0.1)
+        } else {
+            Self::UI_DEFAULT.damping
+        };
+        let epsilon = if self.epsilon.is_finite() {
+            self.epsilon.max(1e-5)
+        } else {
+            Self::UI_DEFAULT.epsilon
+        };
+        Self {
+            stiffness,
+            damping,
+            epsilon,
+        }
+    }
 }
 
 impl Default for SpringConfig {
@@ -66,6 +90,19 @@ impl SpringState {
     }
 
     pub fn set_target(&mut self, target: f32, epsilon: f32) {
+        // Hostile input must never leave a spring oscillating forever.
+        if !target.is_finite() {
+            return;
+        }
+        if !self.value.is_finite() || !self.target.is_finite() || !self.velocity.is_finite() {
+            self.snap(target);
+            return;
+        }
+        let epsilon = if epsilon.is_finite() && epsilon > 0.0 {
+            epsilon
+        } else {
+            SpringConfig::UI_DEFAULT.epsilon
+        };
         if (self.target - target).abs() > epsilon * 0.25 {
             self.target = target;
             self.settled = false;
@@ -88,6 +125,12 @@ impl SpringState {
         if self.settled {
             return false;
         }
+        if !self.value.is_finite() || !self.target.is_finite() || !self.velocity.is_finite() {
+            self.snap(if self.target.is_finite() { self.target } else { 0.0 });
+            return false;
+        }
+        let cfg = cfg.sanitized();
+        let dt = if dt.is_finite() { dt } else { 0.0 };
         let clamped_dt = dt.clamp(0.0, 0.05);
         let max_substep = 1.0 / 120.0;
         let steps = (clamped_dt / max_substep).ceil().max(1.0) as u32;
@@ -100,6 +143,10 @@ impl SpringState {
             self.value += self.velocity * h;
         }
 
+        if !self.value.is_finite() || !self.velocity.is_finite() {
+            self.snap(self.target);
+            return false;
+        }
         if (self.value - self.target).abs() <= cfg.epsilon
             && self.velocity.abs() <= cfg.epsilon * 8.0
         {
@@ -150,6 +197,10 @@ impl SpringBank {
 
     /// Drive or initialize a named spring property for `node_id`, returning its current value.
     pub fn animate(&mut self, node_id: &str, prop: &str, target: f32, cfg: SpringConfig) -> f32 {
+        if !target.is_finite() {
+            return self.get(node_id, prop, 0.0);
+        }
+        let cfg = cfg.sanitized();
         let key = spring_key(node_id, prop);
         let epoch = self.epoch;
         let entry = self
@@ -234,4 +285,36 @@ mod tests {
         bank.prune_unvisited();
         assert_eq!(bank.get("btn_1", "hover", -1.0), -1.0);
     }
+    #[test]
+    fn nan_inputs_snap_instead_of_oscillating_forever() {
+        let mut s = SpringState::new(0.0);
+        s.set_target(f32::NAN, 0.002);
+        assert_eq!(s.target, 0.0);
+        assert!(s.settled);
+
+        s.set_target(1.0, 0.002);
+        assert!(!s.settled);
+        let bad = SpringConfig {
+            stiffness: f32::NAN,
+            damping: f32::INFINITY,
+            epsilon: f32::NAN,
+        };
+        // dt NaN must not corrupt the integrator; a real frame then settles
+        // even with a hostile config because `sanitized()` repairs it.
+        let _ = s.step(f32::NAN, bad);
+        assert!(s.value.is_finite() && s.velocity.is_finite());
+        for _ in 0..600 {
+            if !s.step(0.016, bad) {
+                break;
+            }
+        }
+        assert!(s.settled, "NaN spring must settle, not spin");
+
+        let mut bank = SpringBank::new();
+        bank.begin_frame();
+        let v = bank.animate("n", "hover", f32::NAN, bad);
+        assert!(v.is_finite());
+        assert!(!bank.step_all(f32::NAN));
+    }
+
 }

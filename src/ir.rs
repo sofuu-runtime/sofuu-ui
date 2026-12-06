@@ -17,6 +17,56 @@ use crate::fx::{FxKind, FxSpec};
 use crate::images::ImageFit;
 use crate::theme::{ThemeMode, Tone};
 
+/// Hard ceiling on nodes accepted into one scene (Security §1.1). A hostile
+/// or buggy script cannot allocate an unbounded GPU/CPU scene.
+pub const MAX_SCENE_NODES: usize = 100_000;
+/// Hard recursion ceiling for every scene walker (Reliability §2).
+pub const MAX_TREE_DEPTH: usize = 32;
+/// Largest single text payload accepted from a script (bytes).
+pub const MAX_TEXT_BYTES: usize = 1_048_576;
+/// Largest per-node child count before the sanitizer truncates.
+pub const MAX_CHILDREN: usize = 10_000;
+
+/// Replace NaN/infinity with `fallback`.
+#[inline]
+pub fn clamp_finite(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
+/// Clamp a finite or non-finite value into `[lo, hi]` without panicking.
+#[inline]
+pub fn clamp_finite_range(v: f32, fallback: f32, lo: f32, hi: f32) -> f32 {
+    let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+    clamp_finite(v, fallback).clamp(lo, hi)
+}
+
+/// Per-node structural revision and dirty flags.
+///
+/// `PartialEq` is intentionally always true: these are runtime bookkeeping,
+/// never scene content. Keeping them out of equality preserves hot-reload
+/// "same scene" detection while still giving the compiler cheap dirty checks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NodeDirty {
+    /// Bumped on every patch that touches this node.
+    pub node_rev: u64,
+    /// Geometry may have changed (text, size, children, style).
+    pub layout_dirty: bool,
+    /// Draw output may have changed without a layout change (color/theme).
+    pub paint_dirty: bool,
+}
+
+impl PartialEq for NodeDirty {
+    #[inline]
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+impl Eq for NodeDirty {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Axis {
@@ -478,10 +528,10 @@ pub struct RangeSliderData {
 impl RangeSliderData {
     /// Clamp both handles into `min..=max` and keep `low <= high`.
     pub fn clamped(&self) -> (f32, f32) {
-        let lo = self.min.min(self.max);
-        let hi = self.max.max(self.min);
-        let low = snap(self.low.clamp(lo, hi), lo, self.step);
-        let high = snap(self.high.clamp(lo, hi), lo, self.step);
+        let lo = clamp_finite(self.min.min(self.max), 0.0);
+        let hi = clamp_finite(self.max.max(self.min), 1.0);
+        let low = snap(clamp_finite_range(self.low, lo, lo, hi), lo, self.step);
+        let high = snap(clamp_finite_range(self.high, hi, lo, hi), lo, self.step);
         if low <= high {
             (low, high)
         } else {
@@ -493,7 +543,10 @@ impl RangeSliderData {
 /// Snap `v` to the nearest `step` multiple offset from `origin` (`0` = continuous).
 #[inline]
 pub fn snap(v: f32, origin: f32, step: f32) -> f32 {
-    if step > 0.0 {
+    if !v.is_finite() || !origin.is_finite() {
+        return if origin.is_finite() { origin } else { 0.0 };
+    }
+    if step.is_finite() && step > 0.0 {
         origin + ((v - origin) / step).round() * step
     } else {
         v
@@ -532,7 +585,7 @@ pub struct ProgressData {
 impl ProgressData {
     #[inline]
     pub fn fraction(&self) -> f32 {
-        self.value.clamp(0.0, 1.0)
+        clamp_finite_range(self.value, 0.0, 0.0, 1.0)
     }
 }
 
@@ -602,6 +655,9 @@ pub struct Node {
     /// (so siblings do not jump) but emits no draw/hit content.
     #[serde(default, skip_serializing_if = "is_false")]
     pub design_hidden: bool,
+    /// Runtime dirty bookkeeping; never serialized and never part of equality.
+    #[serde(skip)]
+    pub dirty: NodeDirty,
     pub kind: NodeKind,
 }
 
@@ -632,7 +688,120 @@ impl Node {
             design_key: None,
             design_offset: [0.0, 0.0],
             design_hidden: false,
+            dirty: NodeDirty::default(),
             kind,
+        }
+    }
+
+    /// Sanitize hostile scene input in place: clamp non-finite geometry,
+    /// bound text/child counts and truncate past [`MAX_TREE_DEPTH`] /
+    /// [`MAX_SCENE_NODES`].
+    pub fn sanitize(&mut self, depth: usize, budget: &mut usize) {
+        if *budget == 0 {
+            self.clear_children();
+            return;
+        }
+        *budget -= 1;
+        self.min_width = clamp_finite_range(self.min_width, 0.0, 0.0, 1_000_000.0);
+        self.min_height = clamp_finite_range(self.min_height, 0.0, 0.0, 1_000_000.0);
+        self.width = sanitize_size(self.width, 0.0, 1_000_000.0);
+        self.height = sanitize_size(self.height, 0.0, 1_000_000.0);
+        self.padding.top = clamp_finite_range(self.padding.top, 0.0, -100_000.0, 100_000.0);
+        self.padding.right = clamp_finite_range(self.padding.right, 0.0, -100_000.0, 100_000.0);
+        self.padding.bottom = clamp_finite_range(self.padding.bottom, 0.0, -100_000.0, 100_000.0);
+        self.padding.left = clamp_finite_range(self.padding.left, 0.0, -100_000.0, 100_000.0);
+        self.design_offset[0] = clamp_finite_range(self.design_offset[0], 0.0, -1_000_000.0, 1_000_000.0);
+        self.design_offset[1] = clamp_finite_range(self.design_offset[1], 0.0, -1_000_000.0, 1_000_000.0);
+        self.layout.max_width = self.layout.max_width.map(|v| clamp_finite_range(v, 0.0, 0.0, 1_000_000.0));
+        self.layout.max_height = self.layout.max_height.map(|v| clamp_finite_range(v, 0.0, 0.0, 1_000_000.0));
+        self.layout.aspect_ratio = self.layout.aspect_ratio.map(|v| clamp_finite_range(v, 1.0, 0.001, 1_000.0));
+        self.layout.flex_shrink = clamp_finite_range(self.layout.flex_shrink, 1.0, 0.0, 1_000.0);
+        if let Some(inset) = &mut self.layout.inset {
+            inset.top = inset
+                .top
+                .map(|v| clamp_finite_range(v, 0.0, -1_000_000.0, 1_000_000.0));
+            inset.right = inset
+                .right
+                .map(|v| clamp_finite_range(v, 0.0, -1_000_000.0, 1_000_000.0));
+            inset.bottom = inset
+                .bottom
+                .map(|v| clamp_finite_range(v, 0.0, -1_000_000.0, 1_000_000.0));
+            inset.left = inset
+                .left
+                .map(|v| clamp_finite_range(v, 0.0, -1_000_000.0, 1_000_000.0));
+        }
+        for fx in &mut self.fx {
+            fx.sanitize();
+        }
+        self.fx.truncate(64);
+        sanitize_kind(&mut self.kind);
+        if depth >= MAX_TREE_DEPTH {
+            self.clear_children();
+            return;
+        }
+        self.sanitize_children(depth, budget);
+    }
+
+    fn sanitize_children(&mut self, depth: usize, budget: &mut usize) {
+        match &mut self.kind {
+            NodeKind::Container { children, .. }
+            | NodeKind::Grid { children, .. }
+            | NodeKind::Stack { children, .. } => {
+                sanitize_children_vec(children, depth, budget);
+            }
+            NodeKind::Surface { child, .. }
+            | NodeKind::SafeArea { child, .. }
+            | NodeKind::Overlay { child, .. }
+            | NodeKind::Pressable { child, .. }
+            | NodeKind::Draggable { child, .. } => {
+                if let Some(child) = child {
+                    child.sanitize(depth + 1, budget);
+                }
+            }
+            NodeKind::Tabs { items, .. } => {
+                items.truncate(MAX_CHILDREN);
+                for item in items {
+                    item.child.sanitize(depth + 1, budget);
+                }
+            }
+            NodeKind::NavStack { routes, .. } => {
+                routes.truncate(MAX_CHILDREN);
+                for route in routes {
+                    route.child.sanitize(depth + 1, budget);
+                }
+            }
+            NodeKind::Disclosure { header, body, .. } => {
+                header.sanitize(depth + 1, budget);
+                body.sanitize(depth + 1, budget);
+            }
+            NodeKind::ListView(list) => {
+                list.items.truncate(MAX_CHILDREN);
+                for item in &mut list.items {
+                    item.child.sanitize(depth + 1, budget);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn clear_children(&mut self) {
+        match &mut self.kind {
+            NodeKind::Container { children, .. }
+            | NodeKind::Grid { children, .. }
+            | NodeKind::Stack { children, .. } => children.clear(),
+            NodeKind::Surface { child, .. }
+            | NodeKind::SafeArea { child, .. }
+            | NodeKind::Overlay { child, .. }
+            | NodeKind::Pressable { child, .. }
+            | NodeKind::Draggable { child, .. } => *child = None,
+            NodeKind::Tabs { items, .. } => items.clear(),
+            NodeKind::NavStack { routes, .. } => routes.clear(),
+            NodeKind::Disclosure { header, body, .. } => {
+                *header = Box::new(Node::new("__truncated_header__", NodeKind::Spacer));
+                *body = Box::new(Node::new("__truncated_body__", NodeKind::Spacer));
+            }
+            NodeKind::ListView(list) => list.items.clear(),
+            _ => {}
         }
     }
 
@@ -896,6 +1065,9 @@ pub enum NodeKind {
         label: String,
         #[serde(default)]
         tone: Tone,
+        /// Disabled buttons render dimmed and are removed from hit-testing.
+        #[serde(default, skip_serializing_if = "is_false")]
+        disabled: bool,
     },
     /// Borderless animated pill toggle switch with optional label.
     Switch {
@@ -1093,6 +1265,140 @@ pub struct Scene {
     pub root: Node,
 }
 
+fn sanitize_size(size: SizeSpec, lo: f32, hi: f32) -> SizeSpec {
+    match size {
+        SizeSpec::Auto => SizeSpec::Auto,
+        SizeSpec::Px(v) => SizeSpec::Px(clamp_finite_range(v, lo, lo, hi)),
+        SizeSpec::Fill(v) => SizeSpec::Fill(clamp_finite_range(v, 0.0, 0.0, hi)),
+    }
+}
+
+fn sanitize_children_vec(children: &mut Vec<Node>, depth: usize, budget: &mut usize) {
+    children.truncate(MAX_CHILDREN);
+    for child in children.iter_mut() {
+        if *budget == 0 {
+            break;
+        }
+        child.sanitize(depth + 1, budget);
+    }
+    // Drop children that never got a budget slice.
+    let mut remaining = children.len();
+    if *budget == 0 {
+        remaining = 0;
+    }
+    children.truncate(remaining);
+}
+
+fn truncate_text(s: &mut String, max: usize) {
+    if s.len() <= max {
+        return;
+    }
+    let mut cut = max;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
+}
+
+fn sanitize_kind(kind: &mut NodeKind) {
+    match kind {
+        NodeKind::Text { content, size, weight, .. } => {
+            truncate_text(content, MAX_TEXT_BYTES);
+            *size = clamp_finite_range(*size, 14.0, 1.0, 512.0);
+            *weight = (*weight).clamp(100, 950);
+        }
+        NodeKind::RichText(data) => {
+            data.size = clamp_finite_range(data.size, 14.0, 1.0, 512.0);
+            data.line_height = data.line_height.map(|v| clamp_finite_range(v, 14.0, 1.0, 1_024.0));
+            data.spans.truncate(1_024);
+            for span in &mut data.spans {
+                truncate_text(&mut span.text, MAX_TEXT_BYTES);
+                span.weight = span.weight.clamp(100, 950);
+                span.size = span.size.map(|v| clamp_finite_range(v, data.size, 1.0, 512.0));
+            }
+        }
+        NodeKind::Input { value, placeholder, .. } => {
+            truncate_text(value, MAX_TEXT_BYTES);
+            truncate_text(placeholder, 16_384);
+        }
+        NodeKind::TextArea(data) => {
+            truncate_text(&mut data.value, MAX_TEXT_BYTES);
+            truncate_text(&mut data.placeholder, 16_384);
+            data.rows = data.rows.min(1_000);
+            data.max_len = data.max_len.min(MAX_TEXT_BYTES);
+        }
+        NodeKind::Button { label, .. } => truncate_text(label, 16_384),
+        NodeKind::Checkbox { label, .. }
+        | NodeKind::Radio { label, .. }
+        | NodeKind::Switch { label, .. } => {
+            if let Some(label) = label {
+                truncate_text(label, 16_384);
+            }
+        }
+        NodeKind::Segmented { options, .. } => {
+            options.truncate(256);
+            for o in options {
+                truncate_text(o, 4_096);
+            }
+        }
+        NodeKind::Select { options, placeholder, .. } => {
+            truncate_text(placeholder, 16_384);
+            options.truncate(4_096);
+            for o in options {
+                truncate_text(&mut o.label, 16_384);
+            }
+        }
+        NodeKind::Tabs { items, .. } => {
+            items.truncate(256);
+            for item in items {
+                truncate_text(&mut item.label, 16_384);
+            }
+        }
+        NodeKind::CodeText(data) => {
+            truncate_text(&mut data.content, MAX_TEXT_BYTES);
+        }
+        NodeKind::Feed(data) => {
+            data.items.truncate(2_000);
+            for item in &mut data.items {
+                truncate_text(&mut item.title, 16_384);
+                if let Some(body) = &mut item.body {
+                    truncate_text(body, MAX_TEXT_BYTES);
+                }
+            }
+        }
+        NodeKind::Table(data) => {
+            data.columns.truncate(256);
+            data.rows.truncate(10_000);
+            for row in &mut data.rows {
+                row.cells.truncate(256);
+                for cell in &mut row.cells {
+                    truncate_text(&mut cell.text, 16_384);
+                }
+            }
+        }
+        NodeKind::Stat(data) => {
+            truncate_text(&mut data.label, 16_384);
+            truncate_text(&mut data.prefix, 256);
+            truncate_text(&mut data.suffix, 256);
+            if let Some(v) = &mut data.value_text {
+                truncate_text(v, 16_384);
+            }
+        }
+        NodeKind::RangeSlider(data) => {
+            let (low, high) = data.clamped();
+            data.low = low;
+            data.high = high;
+            data.min = clamp_finite(data.min, 0.0);
+            data.max = clamp_finite(data.max, 1.0);
+            data.step = clamp_finite_range(data.step, 0.0, 0.0, 1_000_000.0);
+        }
+        NodeKind::Progress(data) => {
+            data.value = data.fraction();
+        }
+        _ => {}
+    }
+}
+
 impl Scene {
     pub fn new(title: impl Into<String>, theme: ThemeMode, root: Node) -> Self {
         Self {
@@ -1100,6 +1406,101 @@ impl Scene {
             theme,
             root,
         }
+    }
+
+    /// Mark one node as structurally/paint dirty after a patch.
+    pub fn mark_node_dirty(&mut self, id: &str) {
+        if let Some(node) = self.root.find_mut(id) {
+            node.dirty.node_rev = node.dirty.node_rev.wrapping_add(1);
+            node.dirty.layout_dirty = true;
+            node.dirty.paint_dirty = true;
+        }
+    }
+
+    /// Mark every node dirty (theme swap, viewport change, full replace).
+    pub fn mark_all_dirty(&mut self) {
+        self.root.visit_mut(&mut |node| {
+            node.dirty.node_rev = node.dirty.node_rev.wrapping_add(1);
+            node.dirty.layout_dirty = true;
+            node.dirty.paint_dirty = true;
+        });
+    }
+
+    /// Clear paint/layout dirty flags after a successful compile.
+    pub fn clear_dirty(&mut self) {
+        self.root.visit_mut(&mut |node| {
+            node.dirty.layout_dirty = false;
+            node.dirty.paint_dirty = false;
+        });
+    }
+
+    /// Subtree revision signature used as a paint-cache key component.
+    pub fn subtree_rev(&self) -> u64 {
+        fn walk(node: &Node, out: &mut u64) {
+            *out = out
+                .wrapping_mul(1_000_003)
+                .wrapping_add(node.dirty.node_rev)
+                .wrapping_add(node.id.len() as u64);
+            match &node.kind {
+                NodeKind::Container { children, .. }
+                | NodeKind::Grid { children, .. }
+                | NodeKind::Stack { children, .. } => {
+                    for c in children {
+                        walk(c, out);
+                    }
+                }
+                NodeKind::Surface { child, .. }
+                | NodeKind::SafeArea { child, .. }
+                | NodeKind::Overlay { child, .. }
+                | NodeKind::Pressable { child, .. }
+                | NodeKind::Draggable { child, .. } => {
+                    if let Some(c) = child {
+                        walk(c, out);
+                    }
+                }
+                NodeKind::Tabs { items, .. } => {
+                    for i in items {
+                        walk(&i.child, out);
+                    }
+                }
+                NodeKind::NavStack { routes, .. } => {
+                    for r in routes {
+                        walk(&r.child, out);
+                    }
+                }
+                NodeKind::Disclosure { header, body, .. } => {
+                    walk(header, out);
+                    walk(body, out);
+                }
+                NodeKind::ListView(list) => {
+                    for i in &list.items {
+                        walk(&i.child, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = 0xcbf2_9ce4_8422_2325u64;
+        walk(&self.root, &mut out);
+        out
+    }
+
+    /// Sanitize one patched subtree in place without walking the whole scene.
+    pub fn sanitize_node(&mut self, id: &str) -> usize {
+        let Some(node) = self.root.find_mut(id) else {
+            return 0;
+        };
+        let mut budget = MAX_SCENE_NODES;
+        node.sanitize(0, &mut budget);
+        MAX_SCENE_NODES - budget
+    }
+
+    /// Sanitize the whole tree, enforcing [`MAX_SCENE_NODES`] and
+    /// [`MAX_TREE_DEPTH`]. Returns the number of nodes kept.
+    pub fn sanitize(&mut self) -> usize {
+        let mut budget = MAX_SCENE_NODES;
+        self.root.sanitize(0, &mut budget);
+        MAX_SCENE_NODES - budget
     }
 
     pub fn apply_patch(&mut self, patch: ScenePatch) -> bool {
@@ -1286,6 +1687,9 @@ impl Scene {
                 delta_y,
                 anchor_frac,
             } => {
+                if !delta_y.is_finite() || !anchor_frac.is_finite() {
+                    return false;
+                }
                 if let Some(node) = self.root.find_mut(&id) {
                     if let NodeKind::Plot(plot) = &mut node.kind {
                         let [f0, f1] = plot.view_range.unwrap_or([0.0, 1.0]);
@@ -1306,6 +1710,9 @@ impl Scene {
                 false
             }
             ScenePatch::PanPlot { id, delta_frac } => {
+                if !delta_frac.is_finite() {
+                    return false;
+                }
                 if let Some(node) = self.root.find_mut(&id) {
                     if let NodeKind::Plot(plot) = &mut node.kind {
                         if let Some([f0, f1]) = plot.view_range {
@@ -2417,4 +2824,111 @@ mod tests {
         assert_eq!(graph.nodes[0].id, "b");
         assert_eq!(graph.edges.len(), 1);
     }
+    #[test]
+    fn sanitize_clamps_nan_geometry_and_hostile_sizes() {
+        let mut node = Node::new(
+            "bad",
+            NodeKind::Text {
+                content: "x".repeat(MAX_TEXT_BYTES + 100),
+                size: f32::NAN,
+                color: None,
+                mono: false,
+                wrap: true,
+                weight: 60_000,
+                family: None,
+            },
+        );
+        node.min_width = f32::INFINITY;
+        node.padding.top = f32::NAN;
+        node.width = SizeSpec::Px(f32::NAN);
+        node.layout.aspect_ratio = Some(f32::NEG_INFINITY);
+        let mut scene = Scene::new("sanitize", ThemeMode::Light, node);
+        let kept = scene.sanitize();
+        assert_eq!(kept, 1);
+        assert!(scene.root.min_width.is_finite());
+        assert_eq!(scene.root.padding.top, 0.0);
+        assert!(matches!(scene.root.width, SizeSpec::Px(v) if v == 0.0));
+        assert!(scene.root.layout.aspect_ratio.unwrap().is_finite());
+        let NodeKind::Text { content, size, weight, .. } = &scene.root.kind else {
+            panic!("text");
+        };
+        assert!(content.len() <= MAX_TEXT_BYTES);
+        assert!(size.is_finite());
+        assert!(*weight <= 950);
+    }
+
+    #[test]
+    fn sanitize_enforces_node_and_depth_budgets() {
+        // A deep chain stops at MAX_TREE_DEPTH.
+        let mut leaf = Node::new("leaf", NodeKind::Spacer);
+        for i in 0..(MAX_TREE_DEPTH * 3) {
+            leaf = Node::new(
+                format!("n{i}"),
+                NodeKind::Container {
+                    axis: Axis::Column,
+                    align: Align::Stretch,
+                    gap: 0.0,
+                    fold_width: None,
+                    scrollable: false,
+                    interactive: false,
+                    style: None,
+                    children: vec![leaf],
+                },
+            );
+        }
+        let mut deep = Scene::new("deep", ThemeMode::Light, leaf);
+        deep.sanitize();
+        fn depth(node: &Node) -> usize {
+            match &node.kind {
+                NodeKind::Container { children, .. } => {
+                    1 + children.first().map(depth).unwrap_or(0)
+                }
+                _ => 1,
+            }
+        }
+        assert!(depth(&deep.root) <= MAX_TREE_DEPTH + 1);
+
+        // A wide tree is truncated to the node budget.
+        let children: Vec<Node> = (0..20_000)
+            .map(|i| Node::new(format!("c{i}"), NodeKind::Spacer))
+            .collect();
+        let mut wide = Scene::new(
+            "wide",
+            ThemeMode::Light,
+            Node::new(
+                "root",
+                NodeKind::Container {
+                    axis: Axis::Column,
+                    align: Align::Stretch,
+                    gap: 0.0,
+                    fold_width: None,
+                    scrollable: false,
+                    interactive: false,
+                    style: None,
+                    children,
+                },
+            ),
+        );
+        let kept = wide.sanitize();
+        assert!(kept <= MAX_SCENE_NODES);
+    }
+
+    #[test]
+    fn nan_plot_zoom_patch_is_finite_and_does_not_panic() {
+        let mut scene = Scene::new(
+            "plot",
+            ThemeMode::Dark,
+            container(vec![Node::new("p", NodeKind::Plot(PlotData::default()))]),
+        );
+        assert!(!scene.apply_patch(ScenePatch::ZoomPlot {
+            id: "p".into(),
+            delta_y: f32::NAN,
+            anchor_frac: f32::NAN,
+        }));
+        assert!(!scene.apply_patch(ScenePatch::PanPlot {
+            id: "p".into(),
+            delta_frac: f32::NAN,
+        }));
+    }
+
 }

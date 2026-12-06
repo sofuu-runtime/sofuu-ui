@@ -41,6 +41,8 @@ pub struct CompileStatus {
 pub struct UiEngine {
     pub scene: Scene,
     pub theme: Theme,
+    /// Emulator brand accent (`--accent`), re-applied on every theme swap.
+    accent_override: Option<u32>,
     pub atlas: GlyphAtlas,
     pub layout: LayoutMap,
     pub springs: SpringBank,
@@ -93,14 +95,26 @@ pub struct UiEngine {
     design_panel: Option<Box<crate::design::DesignPanel>>,
     /// Strip region logical size used to lay out the panel.
     design_panel_viewport: [f32; 2],
+    /// Cached self-contained primitive spans for clean static subtrees.
+    paint_cache: HashMap<u64, PaintCacheEntry>,
+    paint_cache_hits: u64,
+    paint_cache_misses: u64,
+}
+
+struct PaintCacheEntry {
+    key: u64,
+    rect: ComputedRect,
+    list: DrawList,
 }
 
 impl UiEngine {
-    pub fn new(scene: Scene, viewport: [f32; 2]) -> Self {
+    pub fn new(mut scene: Scene, viewport: [f32; 2]) -> Self {
+        scene.sanitize();
         let theme = Theme::for_mode(scene.theme);
         Self {
             scene,
             theme,
+            accent_override: None,
             atlas: GlyphAtlas::builtin(),
             layout: LayoutMap::default(),
             springs: SpringBank::new(),
@@ -128,6 +142,9 @@ impl UiEngine {
             design_last_down: None,
             design_panel: None,
             design_panel_viewport: [192.0, 520.0],
+            paint_cache: HashMap::new(),
+            paint_cache_hits: 0,
+            paint_cache_misses: 0,
         }
     }
 
@@ -312,14 +329,36 @@ impl UiEngine {
         self.audit(draw_list, rules)
     }
 
-    pub fn set_scene(&mut self, scene: Scene) {
-        self.theme = Theme::for_mode(scene.theme);
+    /// Override the brand accent without touching the surface/type tokens.
+    /// Emulator `--accent` uses this for brand-transplant captures; every
+    /// later theme resolution re-applies it so a light/dark patch keeps it.
+    pub fn set_accent(&mut self, accent: u32) {
+        self.accent_override = Some(accent);
+        self.theme.accent = accent;
+        self.scene.mark_all_dirty();
+        self.dirty = true;
+    }
+
+    /// Re-resolve the palette for the current scene, preserving an accent
+    /// override across light/dark and scene-replacement patches.
+    fn refresh_theme(&mut self) {
+        self.theme = Theme::for_mode(self.scene.theme);
+        if let Some(accent) = self.accent_override {
+            self.theme.accent = accent;
+        }
+    }
+
+    pub fn set_scene(&mut self, mut scene: Scene) {
+        scene.sanitize();
         self.scene = scene;
+        self.refresh_theme();
         self.design_base_dirty = true;
         self.dirty = true;
     }
 
     pub fn apply_patch(&mut self, patch: ScenePatch) -> bool {
+        let target = patch_target_id(&patch);
+        let replaces_all = matches!(patch, ScenePatch::ReplaceScene(_));
         let changed = match patch {
             ScenePatch::FxTrigger {
                 target,
@@ -347,7 +386,15 @@ impl UiEngine {
             }
         };
         if changed {
-            self.theme = Theme::for_mode(self.scene.theme);
+            if replaces_all {
+                self.scene.mark_all_dirty();
+            } else if let Some(id) = target {
+                self.scene.sanitize_node(&id);
+                self.scene.mark_node_dirty(&id);
+            } else {
+                self.scene.mark_all_dirty();
+            }
+            self.refresh_theme();
             self.dirty = true;
         }
         changed
@@ -358,6 +405,7 @@ impl UiEngine {
     /// matching node ids. Scroll offsets and focus live in `interaction` and
     /// therefore survive untouched.
     pub fn replace_scene_preserving(&mut self, mut scene: Scene) -> bool {
+        scene.sanitize();
         let old = &self.scene;
         scene.theme = old.theme;
         preserve_scene_state(&old.root, &mut scene.root);
@@ -365,6 +413,7 @@ impl UiEngine {
             return false;
         }
         self.scene = scene;
+        self.scene.mark_all_dirty();
         self.design_base_dirty = true;
         true
     }
@@ -1596,7 +1645,9 @@ impl UiEngine {
                 self.dirty = true;
                 Some(Vec::new())
             }
-            InputEvent::TextInput { .. } | InputEvent::Paste { .. } => Some(Vec::new()),
+            InputEvent::TextInput { .. }
+            | InputEvent::Paste { .. }
+            | InputEvent::Preedit { .. } => Some(Vec::new()),
             InputEvent::Back => {
                 if let Some(session) = self.design.as_mut() {
                     session.deselect();
@@ -1651,6 +1702,18 @@ impl UiEngine {
             .filter(|s| s.container && s.contains(x, y))
             .max_by_key(|s| s.depth)
             .map(|s| s.key.clone())
+    }
+
+    /// Caret rect `[x, y, w, h]` from the last paint of the focused editable.
+    /// Native IME candidate windows anchor here; `None` when no editable has
+    /// focus or the node was not painted (hidden/zero-size).
+    pub fn focused_caret_rect(&self) -> Option<[f32; 4]> {
+        self.interaction.caret_rect
+    }
+
+    /// Live IME composition `(text, cursor)` for the focused editable.
+    pub fn focused_preedit(&self) -> Option<&(String, usize)> {
+        self.interaction.preedit.as_ref()
     }
 
     pub fn focused_keyboard_hint(&self) -> Option<KeyboardHint> {
@@ -2413,6 +2476,7 @@ impl UiEngine {
                     };
                     if self.interaction.focused_key != new_focus {
                         self.interaction.focused_key = new_focus;
+                        self.interaction.preedit = None;
                         self.dirty = true;
                     }
                     let hit_key = hit.map(|(k, _)| k);
@@ -2860,11 +2924,24 @@ impl UiEngine {
                         .filter(|c| (*c == '\n' && is_area) || !c.is_control())
                         .collect();
                     if !clean.is_empty() {
+                        // A commit ends any live composition.
+                        self.interaction.preedit = None;
                         if let Some(events) = self.insert_text_at_caret(&id, &clean) {
                             self.dirty = true;
                             out.extend(events);
                         }
                     }
+                }
+            }
+            InputEvent::Preedit { text, cursor } => {
+                if focused_editable(&self.interaction.focused_key).is_some() {
+                    self.interaction.preedit = if text.is_empty() {
+                        None
+                    } else {
+                        let cursor = cursor.min(text.len());
+                        Some((text, cursor))
+                    };
+                    self.dirty = true;
                 }
             }
             InputEvent::Back => {
@@ -2923,6 +3000,17 @@ impl UiEngine {
 
         self.dirty = false;
         let scrolls = self.visual_scrolls();
+        // Unicode fallback: rasterize every non-ASCII glyph the scene needs
+        // before the read-only layout/paint walk. The atlas is the only
+        // mutable engine state here; the scene is borrowed immutably.
+        {
+            let root_ref = self
+                .effective_scene
+                .as_ref()
+                .map(|s| &s.root)
+                .unwrap_or(&self.scene.root);
+            self.atlas.prepare_scene_text(root_ref);
+        }
         let active_root = self
             .effective_scene
             .as_mut()
@@ -2937,6 +3025,7 @@ impl UiEngine {
             self.safe_insets,
         );
         self.interaction.clear_hits();
+        self.interaction.caret_rect = None;
         self.springs.begin_frame();
         self.fx.begin_compile();
         draw_list.reset(self.viewport);
@@ -2982,7 +3071,12 @@ impl UiEngine {
         self.fx.end_frame();
         self.rebuild_design_selectables();
         self.build_design_overlay();
+        draw_list.assert_clip_balanced();
 
+        self.scene.clear_dirty();
+        if let Some(effective) = self.effective_scene.as_mut() {
+            effective.clear_dirty();
+        }
         let still_animating = self.springs.has_active()
             || self.fx.is_animating()
             || self
@@ -3024,7 +3118,7 @@ impl UiEngine {
                 radii: [0.0; 4],
                 color_top: 0,
                 color_bottom: 0,
-                border_color: 0x00E5FFCC,
+                border_color: 0x00E5FFCC, // ui-token: allow live bounds overlay
                 params: [1.0, 0.0, 0.0, 1.0],
                 ..Default::default()
             });
@@ -3037,9 +3131,9 @@ impl UiEngine {
         dl.push_quad(QuadInstance {
             rect: [x - ring, y - ring, ring * 2.0, ring * 2.0],
             radii: [ring; 4],
-            color_top: 0xFFFFFF66,
-            color_bottom: 0xFFFFFF66,
-            border_color: 0x00000055,
+            color_top: 0xFFFFFF66, // ui-token: allow live touch reticle
+            color_bottom: 0xFFFFFF66, // ui-token: allow live touch reticle
+            border_color: 0x00000055, // ui-token: allow live touch reticle
             params: [1.5, 0.0, 0.0, 1.0],
             ..Default::default()
         });
@@ -3047,13 +3141,83 @@ impl UiEngine {
         dl.push_quad(QuadInstance {
             rect: [x - dot, y - dot, dot * 2.0, dot * 2.0],
             radii: [dot; 4],
-            color_top: 0xFFFFFFCC,
-            color_bottom: 0xFFFFFFCC,
+            color_top: 0xFFFFFFCC, // ui-token: allow live touch reticle
+            color_bottom: 0xFFFFFFCC, // ui-token: allow live touch reticle
             ..Default::default()
         });
     }
 
+    /// Emit one node, replaying a cached static subtree when nothing in it
+    /// changed since the previous frame.
     fn emit_node(&mut self, node: &Node, path_hash: u64, ox: f32, oy: f32, dl: &mut DrawList) {
+        if self.design.is_none()
+            && node.visible
+            && !node.design_hidden
+            && paint_cacheable(node)
+            && subtree_clean(node)
+        {
+            let Some(mut rect) = self.layout.get_path(path_hash) else {
+                return;
+            };
+            rect.x += ox;
+            rect.y += oy;
+            let key = self.paint_cache_key(path_hash, node);
+            if let Some(entry) = self.paint_cache.get(&path_hash) {
+                if entry.key == key
+                    && (entry.rect.w - rect.w).abs() < 0.01
+                    && (entry.rect.h - rect.h).abs() < 0.01
+                {
+                    let dx = rect.x - entry.rect.x;
+                    let dy = rect.y - entry.rect.y;
+                    dl.append_cached(&entry.list, dx, dy);
+                    self.paint_cache_hits = self.paint_cache_hits.wrapping_add(1);
+                    return;
+                }
+            }
+            let mark = dl.mark();
+            self.emit_node_inner(node, path_hash, ox, oy, dl);
+            if let Some(list) = dl.extract_since(mark) {
+                if list.cmds.len() <= 4_096 {
+                    if self.paint_cache.len() >= 512 {
+                        self.paint_cache.clear();
+                    }
+                    self.paint_cache.insert(
+                        path_hash,
+                        PaintCacheEntry {
+                            key,
+                            rect,
+                            list,
+                        },
+                    );
+                    self.paint_cache_misses = self.paint_cache_misses.wrapping_add(1);
+                }
+            }
+            return;
+        }
+        self.emit_node_inner(node, path_hash, ox, oy, dl);
+    }
+
+    fn paint_cache_key(&self, path_hash: u64, node: &Node) -> u64 {
+        let mut h = path_hash ^ node.dirty.node_rev.rotate_left(17);
+        h ^= (self.theme.mode as u8 as u64) << 3;
+        h ^= (self.theme.bg as u64).rotate_left(7);
+        h ^= (self.theme.accent as u64).rotate_left(23);
+        h ^= self.viewport[0].to_bits() as u64;
+        h = h.wrapping_mul(0x1000_0000_01b3);
+        h ^= self.viewport[1].to_bits() as u64;
+        h
+    }
+
+    /// Paint-cache counters for gates/tests: `(hits, misses, entries)`.
+    pub fn paint_cache_stats(&self) -> (u64, u64, usize) {
+        (
+            self.paint_cache_hits,
+            self.paint_cache_misses,
+            self.paint_cache.len(),
+        )
+    }
+
+    fn emit_node_inner(&mut self, node: &Node, path_hash: u64, ox: f32, oy: f32, dl: &mut DrawList) {
         if !node.visible {
             return;
         }
@@ -3341,11 +3505,16 @@ impl UiEngine {
                     dl,
                 );
             }
-            NodeKind::Button { label, tone } => {
+            NodeKind::Button {
+                label,
+                tone,
+                disabled,
+            } => {
                 emit_button(
                     &node.id,
                     label,
                     *tone,
+                    *disabled,
                     rect,
                     &self.theme,
                     &self.atlas,
@@ -3459,7 +3628,7 @@ impl UiEngine {
                 prefix_icon,
                 clearable,
                 error,
-                ..
+                keyboard,
             } => {
                 emit_input(
                     &node.id,
@@ -3469,6 +3638,7 @@ impl UiEngine {
                     prefix_icon.as_deref(),
                     *clearable,
                     error.as_deref(),
+                    *keyboard == crate::ir::KeyboardHint::Password,
                     rect,
                     &self.theme,
                     &self.atlas,
@@ -3825,7 +3995,8 @@ impl UiEngine {
                     .springs
                     .animate(&hit_key, "hover", target, SpringConfig::SNAPPY);
                 if t > 0.01 {
-                    let glow = lerp_rgba8(self.theme.accent, 0x00000000, 1.0 - t * 0.25);
+                    // Transparent sentinel, not a paint colour.
+                    let glow = lerp_rgba8(self.theme.accent, 0x00000000, 1.0 - t * 0.25); // ui-token: allow
                     dl.push_quad(QuadInstance {
                         rect: [rect.x, rect.y, rect.w, rect.h],
                         radii: [self.theme.radius_control; 4],
@@ -4181,6 +4352,14 @@ fn collect_state_nodes(
                     if let Some(tag) = kind.get("type") {
                         entry.insert("type".to_string(), tag.clone());
                     }
+                    // Secure fields never export plaintext into journey/control
+                    // state: TextArea.secure and Input keyboard == password.
+                    let secure = kind
+                        .get("secure")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                        || kind.get("keyboard").and_then(serde_json::Value::as_str)
+                            == Some("password");
                     // Fields an assertion can read without knowing the node
                     // variant: text content, editable value, toggle state,
                     // button label, active tab/segment.
@@ -4197,7 +4376,12 @@ fn collect_state_nodes(
                         "disabled",
                     ] {
                         if let Some(v) = kind.get(field) {
-                            entry.insert(field.to_string(), v.clone());
+                            if secure && (field == "value" || field == "content") {
+                                let count = v.as_str().map(|s| s.chars().count()).unwrap_or(0);
+                                entry.insert(field.to_string(), serde_json::json!("•".repeat(count)));
+                            } else {
+                                entry.insert(field.to_string(), v.clone());
+                            }
                         }
                     }
                 }
@@ -4487,6 +4671,85 @@ fn max_y_clamp(v: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Whether a subtree is safe to replay from its cached `DrawList` span.
+///
+/// Conservative allowlist: no effects, no interaction/spring state, no
+/// async media and no virtualized/scroll containers. Anything that can change
+/// pixels without a scene patch bump stays out of the cache.
+fn paint_cacheable(node: &Node) -> bool {
+    use crate::ir::NodeKind;
+    if !node.fx.is_empty()
+        || node.design_key.is_some()
+        || node.preserve_focus
+        || !node.visible
+        || node.design_hidden
+    {
+        return false;
+    }
+    fn child_ok(child: &Option<Box<Node>>) -> bool {
+        child.as_deref().map(paint_cacheable).unwrap_or(true)
+    }
+    match &node.kind {
+        NodeKind::Text { .. }
+        | NodeKind::RichText(_)
+        | NodeKind::Rule { .. }
+        | NodeKind::Spacer
+        | NodeKind::Icon { .. }
+        | NodeKind::CodeText(_) => true,
+        NodeKind::Container {
+            scrollable,
+            interactive,
+            children,
+            ..
+        } => !*scrollable && !*interactive && children.iter().all(paint_cacheable),
+        NodeKind::Grid { children, .. } => children.iter().all(paint_cacheable),
+        NodeKind::Stack { children, .. } => children.iter().all(paint_cacheable),
+        NodeKind::Surface {
+            interactive, child, ..
+        } => !*interactive && child_ok(child),
+        NodeKind::SafeArea { child, .. } | NodeKind::Overlay { child, .. } => child_ok(child),
+        _ => false,
+    }
+}
+
+/// No descendant has a pending paint change (callers clear flags post-compile).
+fn subtree_clean(node: &Node) -> bool {
+    use crate::ir::NodeKind;
+    if node.dirty.paint_dirty {
+        return false;
+    }
+    fn child_ok(child: &Option<Box<Node>>) -> bool {
+        child.as_deref().map(subtree_clean).unwrap_or(true)
+    }
+    match &node.kind {
+        NodeKind::Container { children, .. }
+        | NodeKind::Grid { children, .. }
+        | NodeKind::Stack { children, .. } => children.iter().all(subtree_clean),
+        NodeKind::Surface { child, .. }
+        | NodeKind::SafeArea { child, .. }
+        | NodeKind::Overlay { child, .. } => child_ok(child),
+        _ => true,
+    }
+}
+
+/// Extract the first `id` from a patch payload without teaching every variant
+/// its own accessor. Used only to mark the touched subtree dirty.
+fn patch_target_id(patch: &ScenePatch) -> Option<String> {
+    fn find(value: &serde_json::Value) -> Option<String> {
+        match value {
+            serde_json::Value::Object(map) => {
+                if let Some(id) = map.get("id").and_then(|v| v.as_str()) {
+                    return Some(id.to_string());
+                }
+                map.values().find_map(find)
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(find),
+            _ => None,
+        }
+    }
+    serde_json::to_value(patch).ok().as_ref().and_then(find)
 }
 
 #[cfg(test)]
@@ -7224,6 +7487,137 @@ mod tests {
     }
 
     #[test]
+    fn ime_preedit_and_focused_caret_rect_reach_hosts() {
+        use crate::ir::{Align, Axis, KeyboardHint};
+
+        let root = Node::new(
+            "root",
+            NodeKind::Container {
+                axis: Axis::Column,
+                align: Align::Stretch,
+                gap: 10.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![Node::new(
+                    "field",
+                    NodeKind::Input {
+                        value: "ab".into(),
+                        placeholder: "Name".into(),
+                        tone: crate::theme::Tone::Neutral,
+                        keyboard: KeyboardHint::Text,
+                        prefix_icon: None,
+                        clearable: false,
+                        error: None,
+                    },
+                )],
+            },
+        );
+        let mut engine = UiEngine::new(Scene::new("ime", ThemeMode::Light, root), [420.0, 200.0]);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(1.0 / 60.0, &mut dl);
+        assert!(engine.focused_caret_rect().is_none());
+
+        let r = engine.layout.get("field").expect("input laid out");
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+        });
+        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        engine.tick_and_compile(1.0 / 60.0, &mut dl);
+
+        let rect = engine.focused_caret_rect().expect("focused caret rect");
+        assert!(rect.iter().all(|v| v.is_finite()), "{rect:?}");
+        assert!(rect[2] > 0.0 && rect[3] > 0.0, "{rect:?}");
+        assert!(rect[0] >= r.x && rect[1] >= r.y, "{rect:?} outside {r:?}");
+
+        let before = rect[0];
+        let events = engine.handle_input(InputEvent::Preedit {
+            text: "かな".into(),
+            cursor: 3,
+        });
+        assert!(events.is_empty());
+        engine.tick_and_compile(1.0 / 60.0, &mut dl);
+        assert_eq!(
+            engine.focused_preedit().map(|(t, c)| (t.as_str(), *c)),
+            Some(("かな", 3))
+        );
+        let after = engine.focused_caret_rect().expect("composition caret");
+        assert!(after[0] > before, "caret must follow the composition cursor: {after:?}");
+        let tree = crate::a11y::scene_tree_json(&engine.scene, &engine.layout, &engine.interaction);
+        assert!(tree.contains("\"preedit\":\"かな\""), "{tree}");
+
+        // A committed IME string ends composition and enters the value.
+        let _ = engine.handle_input(InputEvent::TextInput {
+            text: "かな".into(),
+        });
+        engine.tick_and_compile(1.0 / 60.0, &mut dl);
+        assert!(engine.focused_preedit().is_none());
+        let value = engine.scene.root.find("field").and_then(|n| match &n.kind {
+            NodeKind::Input { value, .. } => Some(value.clone()),
+            _ => None,
+        });
+        assert!(value.unwrap_or_default().contains("かな"));
+    }
+
+    #[test]
+    fn state_json_redacts_secure_inputs_and_text_areas() {
+        use crate::ir::{Align, Axis, KeyboardHint, TextAreaData};
+
+        let root = Node::new(
+            "root",
+            NodeKind::Container {
+                axis: Axis::Column,
+                align: Align::Stretch,
+                gap: 8.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![
+                    Node::new(
+                        "pw",
+                        NodeKind::Input {
+                            value: "hunter2".into(),
+                            placeholder: "Password".into(),
+                            tone: crate::theme::Tone::Neutral,
+                            keyboard: KeyboardHint::Password,
+                            prefix_icon: None,
+                            clearable: false,
+                            error: None,
+                        },
+                    ),
+                    Node::new(
+                        "note",
+                        NodeKind::TextArea(TextAreaData {
+                            value: "secret".into(),
+                            placeholder: "Note".into(),
+                            rows: 2,
+                            tone: crate::theme::Tone::Neutral,
+                            secure: true,
+                            max_len: 0,
+                            keyboard: KeyboardHint::Text,
+                        }),
+                    ),
+                ],
+            },
+        );
+        let mut engine = UiEngine::new(Scene::new("secure", ThemeMode::Light, root), [360.0, 240.0]);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(1.0 / 60.0, &mut dl);
+        let state = engine.state_json(true);
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(!json.contains("hunter2"), "{json}");
+        assert!(!json.contains("secret"), "{json}");
+        assert_eq!(state["nodes"]["pw"]["value"], "•••••••");
+        assert_eq!(state["nodes"]["note"]["value"], "••••••");
+    }
+
+    #[test]
     fn large_hot_reload_swap_is_under_fifty_ms_and_settles_to_idle() {
         use std::time::Instant;
 
@@ -8051,4 +8445,218 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+    fn static_scene(beta: &str) -> Scene {
+        let card = |id: &str, text_id: &str, content: &str| {
+            Node::new(
+                id,
+                NodeKind::Surface {
+                    style: BoxStyle::card(12.0),
+                    interactive: false,
+                    child: Some(Box::new(Node::new(
+                        text_id,
+                        NodeKind::Text {
+                            content: content.into(),
+                            size: 16.0,
+                            color: None,
+                            mono: false,
+                            wrap: false,
+                            weight: 400,
+                            family: None,
+                        },
+                    ))),
+                },
+            )
+        };
+        Scene::new(
+            "cache",
+            ThemeMode::Dark,
+            Node::new(
+                "root",
+                NodeKind::Container {
+                    axis: Axis::Column,
+                    align: Align::Stretch,
+                    gap: 12.0,
+                    fold_width: None,
+                    scrollable: false,
+                    interactive: false,
+                    style: None,
+                    children: vec![
+                        card("card_a", "a_text", "alpha"),
+                        card("card_b", "b_text", beta),
+                    ],
+                },
+            ),
+        )
+    }
+
+    #[test]
+    fn paint_cache_replays_clean_siblings_and_matches_a_fresh_render() {
+        let mut engine = UiEngine::new(static_scene("beta"), [640.0, 480.0]);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(0.016, &mut dl);
+        let (_, first_misses, entries) = engine.paint_cache_stats();
+        assert!(first_misses > 0, "expected capture misses");
+        assert!(entries > 0, "expected cached spans");
+
+        // A text patch invalidates only `card_a`; `card_b` must replay.
+        assert!(engine.apply_patch(ScenePatch::SetText {
+            id: "a_text".into(),
+            content: "alphabet".into(),
+        }));
+        engine.tick_and_compile(0.016, &mut dl);
+        let (hits, _, _) = engine.paint_cache_stats();
+        assert!(hits > 0, "clean sibling did not replay from cache");
+
+        // The cached replay must be pixel-identical to a cold engine.
+        let mut fresh = UiEngine::new(static_scene("beta"), [640.0, 480.0]);
+        assert!(fresh.apply_patch(ScenePatch::SetText {
+            id: "a_text".into(),
+            content: "alphabet".into(),
+        }));
+        let mut fresh_dl = DrawList::new();
+        fresh.tick_and_compile(0.016, &mut fresh_dl);
+        assert_eq!(dl.quads, fresh_dl.quads, "cached quads diverged");
+        assert_eq!(dl.glyphs, fresh_dl.glyphs, "cached glyphs diverged");
+        assert_eq!(dl.strokes, fresh_dl.strokes);
+        assert_eq!(dl.sprites, fresh_dl.sprites);
+    }
+
+    #[test]
+    fn accent_override_survives_scene_replacement_and_theme_patches() {
+        let scene = |mode| {
+            Scene::new(
+                "accent",
+                mode,
+                Node::new(
+                    "root",
+                    NodeKind::Container {
+                        axis: Axis::Column,
+                        align: Align::Stretch,
+                        gap: 0.0,
+                        fold_width: None,
+                        scrollable: false,
+                        interactive: false,
+                        style: None,
+                        children: vec![Node::new(
+                            "label",
+                            NodeKind::Text {
+                                content: "brand".into(),
+                                size: 14.0,
+                                color: None,
+                                mono: false,
+                                wrap: false,
+                                weight: 400,
+                                family: None,
+                            },
+                        )],
+                    },
+                ),
+            )
+        };
+        let accent = 0xFFEF_46D9;
+        let mut engine = UiEngine::new(scene(ThemeMode::Light), [240.0, 120.0]);
+        engine.set_accent(accent);
+        assert_eq!(engine.theme.accent, accent);
+
+        engine.set_scene(scene(ThemeMode::Dark));
+        assert_eq!(engine.theme.mode, ThemeMode::Dark);
+        assert_eq!(engine.theme.accent, accent, "accent survives set_scene");
+
+        assert!(engine.apply_patch(ScenePatch::SetTheme {
+            mode: ThemeMode::Light,
+        }));
+        assert_eq!(engine.theme.mode, ThemeMode::Light);
+        assert_eq!(
+            engine.theme.accent, accent,
+            "accent survives a theme patch"
+        );
+    }
+
+    #[test]
+    fn disabled_button_is_drawn_but_not_hit_testable() {
+        use crate::theme::Tone;
+
+        let btn = |id: &str, disabled: bool| {
+            let mut n = Node::new(
+                id,
+                NodeKind::Button {
+                    label: "Run".into(),
+                    tone: Tone::Neutral,
+                    disabled,
+                },
+            );
+            n.width = SizeSpec::Fill(1.0);
+            n.height = SizeSpec::Px(48.0);
+            n
+        };
+        let root = Node::new(
+            "root",
+            NodeKind::Container {
+                axis: Axis::Column,
+                align: Align::Stretch,
+                gap: 12.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![btn("ok", false), btn("off", true)],
+            },
+        )
+        .with_padding(Insets::all(16.0));
+        let mut engine =
+            UiEngine::new(Scene::new("disabled", ThemeMode::Light, root), [240.0, 160.0]);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(1.0 / 60.0, &mut dl);
+
+        let ok = engine.layout.get("ok").expect("enabled button laid out");
+        let off = engine.layout.get("off").expect("disabled button laid out");
+        let hit_ok = engine
+            .interaction
+            .hit_topmost_interactive(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5);
+        assert!(matches!(
+            hit_ok.as_ref().map(|(id, _)| id.as_str()),
+            Some("btn::ok")
+        ));
+        let hit_off = engine
+            .interaction
+            .hit_topmost_interactive(off.x + off.w * 0.5, off.y + off.h * 0.5);
+        assert!(hit_off.is_none(), "disabled button must not be hit-testable");
+        assert!(!dl.quads.is_empty(), "disabled button must still paint");
+    }
+
+    #[test]
+    fn paint_cache_skips_scrollable_and_interactive_subtrees() {
+        let node = Node::new(
+            "scroll",
+            NodeKind::Container {
+                axis: Axis::Column,
+                align: Align::Stretch,
+                gap: 0.0,
+                fold_width: None,
+                scrollable: true,
+                interactive: false,
+                style: None,
+                children: vec![Node::new("t", NodeKind::Text {
+                    content: "streaming".into(),
+                    size: 14.0,
+                    color: None,
+                    mono: false,
+                    wrap: true,
+                    weight: 400,
+                    family: None,
+                })],
+            },
+        );
+        assert!(!paint_cacheable(&node));
+        let tappable = Node::new(
+            "btn",
+            NodeKind::Button {
+                label: "Run".into(),
+                tone: crate::theme::Tone::Info,
+                disabled: false,
+            },
+        );
+        assert!(!paint_cacheable(&tappable));
+    }
+
 }

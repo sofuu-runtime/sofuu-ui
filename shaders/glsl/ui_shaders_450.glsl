@@ -50,7 +50,7 @@ struct GlyphInstance {
     uint color;
     float px_range;
     uint clip_id;
-    uint _pad;
+    uint flags;
 };
 layout(std430, binding = 0) readonly buffer InstanceBlock { GlyphInstance instances[]; };
 #elif defined(SOFUU_PIPELINE_EFFECT)
@@ -88,6 +88,7 @@ layout(std430, binding = 1) readonly buffer ClipsBlock { vec4 clips[]; };
 
 #ifdef SOFUU_PIPELINE_GLYPH
 layout(binding = 2) uniform sampler2D atlas;
+layout(binding = 3) uniform sampler2DArray emoji_atlas;
 #endif
 
 const vec2 kCorners[4] = vec2[](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0));
@@ -222,6 +223,7 @@ layout(location = 1) out vec2 v_uv;
 layout(location = 2) out vec4 v_color;
 layout(location = 3) out float v_px_range;
 layout(location = 4) flat out uint v_clip_id;
+layout(location = 5) flat out uint v_flags;
 
 void main() {
     GlyphInstance g = instances[u.base_instance + gl_InstanceIndex];
@@ -238,6 +240,7 @@ void main() {
     v_color = unpack_rgba8(g.color);
     v_px_range = g.px_range;
     v_clip_id = g.clip_id;
+    v_flags = g.flags;
 }
 #elif defined(SOFUU_PIPELINE_EFFECT)
 layout(location = 0) out vec2 v_logical_pos;
@@ -406,9 +409,17 @@ layout(location = 1) in vec2 v_uv;
 layout(location = 2) in vec4 v_color;
 layout(location = 3) in float v_px_range;
 layout(location = 4) flat in uint v_clip_id;
+layout(location = 5) flat in uint v_flags;
 
 void main() {
     if (clip_discard(v_logical_pos, v_clip_id)) discard;
+    if ((v_flags & 1u) != 0u) {
+        vec4 emoji = texture(emoji_atlas, vec3(v_uv, float(v_flags >> 8u)));
+        float a = emoji.a * v_color.a;
+        if (a <= 0.002) discard;
+        o_color = vec4(emoji.rgb * v_color.a, a);
+        return;
+    }
     float sd = texture(atlas, v_uv).r - 0.5;
     vec2 unit_range = vec2(v_px_range) / max(u.atlas_size, vec2(1.0));
     vec2 screen_tex_size = vec2(1.0) / max(fwidth(v_uv), vec2(1e-5));

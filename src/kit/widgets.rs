@@ -498,7 +498,7 @@ fn chip(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     ))
 }
 
-fn avatar(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
+fn avatar(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let size = p.f32_or("size", 36.0).max(1.0);
     if let Some(src) = p.str("src").filter(|s| !s.is_empty()) {
@@ -537,7 +537,7 @@ fn avatar(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
         format!("{id}_init"),
         initials,
         size * 0.36,
-        Some(style::color(0xffffff, 255)),
+        Some(crate::kit::tokens::Tokens::for_mode(theme).on_tone()),
         false,
         SizeSpec::Auto,
     );
@@ -574,6 +574,7 @@ fn dialog(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
             NodeKind::Button {
                 label: label.to_string(),
                 tone: tone_from_str(tone),
+                disabled: a.get("disabled").and_then(Value::as_bool).unwrap_or(false),
             },
         );
         if let Some(w) = a.get("width") {
@@ -633,12 +634,12 @@ fn dialog(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     Ok(KitOutput::with_handles(n, handles))
 }
 
-fn toast(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
+fn toast(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let name = p.str("tone").unwrap_or("neutral");
     let fg = p
         .color("color")
-        .unwrap_or_else(|| style::color(0xffffff, 255));
+        .unwrap_or_else(|| crate::kit::tokens::Tokens::for_mode(theme).on_tone());
     let bg = p
         .color("bg")
         .unwrap_or_else(|| with_alpha(style::deep(name), 245));

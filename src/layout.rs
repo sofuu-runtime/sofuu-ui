@@ -54,6 +54,10 @@ pub struct LayoutMap {
     extra_insets: Insets,
     /// Visible item slot range `[start, end)` per virtualized list.
     list_ranges: HashMap<String, (usize, usize)>,
+    /// Current recursive placement depth (guards hostile/tall trees).
+    place_depth: usize,
+    /// Current recursive measurement depth.
+    measure_depth: usize,
 }
 
 impl LayoutMap {
@@ -115,6 +119,8 @@ impl LayoutMap {
             &HashMap::new(),
             Insets::ZERO,
         );
+        self.place_depth = 0;
+        self.measure_depth = 0;
     }
 
     /// Solve with live kinetic-scroll offsets (virtualized lists only compile the
@@ -154,6 +160,21 @@ impl LayoutMap {
 
     /// Intrinsic minimum/preferred size `(w, h)` when unconstrained or within `avail_w`.
     fn measure_intrinsic(&mut self, node: &Node, avail_w: f32, atlas: &GlyphAtlas) -> (f32, f32) {
+        if self.measure_depth >= crate::ir::MAX_TREE_DEPTH {
+            return (0.0, 0.0);
+        }
+        self.measure_depth += 1;
+        let out = self.measure_intrinsic_inner(node, avail_w, atlas);
+        self.measure_depth -= 1;
+        out
+    }
+
+    fn measure_intrinsic_inner(
+        &mut self,
+        node: &Node,
+        avail_w: f32,
+        atlas: &GlyphAtlas,
+    ) -> (f32, f32) {
         if !node.visible {
             return (0.0, 0.0);
         }
@@ -622,6 +643,9 @@ impl LayoutMap {
                 .measure_intrinsic(&item.child, avail_w, atlas)
                 .1
                 .max(1.0);
+            if self.item_heights.len() >= 16_384 {
+                self.item_heights.clear();
+            }
             self.item_heights.insert(key, h);
             h
         } else {
@@ -639,9 +663,31 @@ impl LayoutMap {
         path_hash: u64,
         atlas: &GlyphAtlas,
     ) {
+        if self.place_depth >= crate::ir::MAX_TREE_DEPTH {
+            return;
+        }
+        self.place_depth += 1;
+        self.place_node_inner(node, x, y, w, h, path_hash, atlas);
+        self.place_depth -= 1;
+    }
+
+    fn place_node_inner(
+        &mut self,
+        node: &Node,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        path_hash: u64,
+        atlas: &GlyphAtlas,
+    ) {
         if !node.visible {
             return;
         }
+        let x = crate::ir::clamp_finite_range(x, 0.0, -1_000_000.0, 1_000_000.0);
+        let y = crate::ir::clamp_finite_range(y, 0.0, -1_000_000.0, 1_000_000.0);
+        let w = crate::ir::clamp_finite_range(w, 0.0, 0.0, 1_000_000.0);
+        let h = crate::ir::clamp_finite_range(h, 0.0, 0.0, 1_000_000.0);
         // Design-mode translation is post-layout: the node and its whole
         // subtree shift, while the parent's flex/grid cursor is unaffected.
         let x = x + node.design_offset[0];
@@ -1397,4 +1443,69 @@ mod tests {
         assert_eq!(map.get("c0").unwrap().y, map.get("c2").unwrap().y);
         assert!(map.get("c3").unwrap().y > map.get("c0").unwrap().y);
     }
+    #[test]
+    fn layout_and_measure_cap_hostile_depth_without_overflow() {
+        let mut leaf = crate::ir::Node::new("leaf", crate::ir::NodeKind::Spacer);
+        for i in 0..2_000 {
+            leaf = crate::ir::Node::new(
+                format!("n{i}"),
+                crate::ir::NodeKind::Container {
+                    axis: crate::ir::Axis::Column,
+                    align: crate::ir::Align::Stretch,
+                    gap: 0.0,
+                    fold_width: None,
+                    scrollable: false,
+                    interactive: false,
+                    style: None,
+                    children: vec![leaf],
+                },
+            );
+        }
+        let atlas = crate::text::GlyphAtlas::builtin();
+        let mut map = LayoutMap::default();
+        map.solve_full(
+            &leaf,
+            [800.0, 600.0],
+            0.0,
+            &atlas,
+            &HashMap::new(),
+            crate::layout::Insets::ZERO,
+        );
+        assert_eq!(map.place_depth, 0);
+        assert_eq!(map.measure_depth, 0);
+        // Only MAX_TREE_DEPTH ancestors get rects; the rest are pruned.
+        assert!(map.rects.len() <= crate::ir::MAX_TREE_DEPTH + 1);
+    }
+
+    #[test]
+    fn nan_layout_inputs_are_clamped() {
+        let node = crate::ir::Node::new(
+            "n",
+            crate::ir::NodeKind::Container {
+                axis: crate::ir::Axis::Column,
+                align: crate::ir::Align::Stretch,
+                gap: 0.0,
+                fold_width: None,
+                scrollable: false,
+                interactive: false,
+                style: None,
+                children: vec![crate::ir::Node::new("t", crate::ir::NodeKind::Spacer)],
+            },
+        );
+        let atlas = crate::text::GlyphAtlas::builtin();
+        let mut map = LayoutMap::default();
+        map.solve_full(
+            &node,
+            [f32::NAN, f32::INFINITY],
+            f32::NAN,
+            &atlas,
+            &HashMap::new(),
+            crate::layout::Insets::ZERO,
+        );
+        for rect in map.rects.values() {
+            assert!(rect.x.is_finite() && rect.y.is_finite());
+            assert!(rect.w.is_finite() && rect.h.is_finite());
+        }
+    }
+
 }

@@ -1079,6 +1079,7 @@ mod tests {
             NodeKind::Button {
                 label: label.to_string(),
                 tone: crate::theme::Tone::Neutral,
+                disabled: false,
             },
         )
     }
@@ -1339,8 +1340,8 @@ mod tests {
             uv: [0.0, 0.0, 0.0, 0.0],
             color: 0xFF1A1A1A,
             px_range: 4.0,
+            flags: 0,
             clip_id: clip,
-            _pad: 0,
         };
         dl.glyphs.push(glyph(40.0)); // visible
         dl.glyphs.push(glyph(900.0)); // clipped away

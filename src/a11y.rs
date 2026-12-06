@@ -31,6 +31,19 @@ pub struct A11yNode {
     pub enabled: bool,
     pub focusable: bool,
     pub focused: bool,
+    /// Byte offset of the caret in the field's value when this node is the
+    /// focused editable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caret: Option<usize>,
+    /// `[start, end]` byte range of the focused selection (`start == end`
+    /// means no selection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<[usize; 2]>,
+    /// IME composition text while a pre-edit is active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preedit: Option<String>,
+    /// Password/secure fields never export their plaintext value.
+    pub secure: bool,
     pub children: Vec<A11yNode>,
 }
 
@@ -47,14 +60,54 @@ impl A11yNode {
             enabled: true,
             focusable: false,
             focused: false,
+            caret: None,
+            selection: None,
+            preedit: None,
+            secure: false,
             children: Vec::new(),
         }
     }
 }
 
+fn edit_state(interaction: &InteractionState, id: &str) -> Option<(usize, [usize; 2])> {
+    let edit = interaction.edit.as_ref()?;
+    if edit.id.rsplit("::").next() != Some(id) {
+        return None;
+    }
+    Some((edit.caret, [edit.selection().0, edit.selection().1]))
+}
+
 /// Build the semantic tree for the current scene/layout/interaction state.
 pub fn scene_tree(scene: &Scene, layout: &LayoutMap, interaction: &InteractionState) -> A11yNode {
     build(&scene.root, layout, interaction)
+}
+
+/// One node of a depth-first flattened accessibility tree.
+///
+/// Platform adapters (Windows UIA, Linux AT-SPI) address nodes by index and
+/// need parent links, which the nested [`A11yNode`] tree does not carry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatNode {
+    /// Node semantic data. `children` is always empty in a flattened tree.
+    pub node: A11yNode,
+    /// Index of the parent in the same vector (`None` for the root).
+    pub parent: Option<usize>,
+}
+
+/// Flatten `root` in depth-first paint order, preserving sibling order.
+pub fn flatten(root: &A11yNode) -> Vec<FlatNode> {
+    fn push(node: &A11yNode, parent: Option<usize>, out: &mut Vec<FlatNode>) {
+        let index = out.len();
+        let mut flat = node.clone();
+        flat.children.clear();
+        out.push(FlatNode { node: flat, parent });
+        for child in &node.children {
+            push(child, Some(index), out);
+        }
+    }
+    let mut out = Vec::new();
+    push(root, None, &mut out);
+    out
 }
 
 /// Serialize [`scene_tree`] for the C ABI (`serde_json` object).
@@ -165,9 +218,12 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             let label = options.get(*active).cloned().unwrap_or_default();
             A11yNode::group(&node.id, "segmented_control", label, rect)
         }
-        NodeKind::Button { label, .. } => {
+        NodeKind::Button {
+            label, disabled, ..
+        } => {
             let mut n = A11yNode::group(&node.id, "button", label.clone(), rect);
-            n.focusable = true;
+            n.enabled = !*disabled;
+            n.focusable = !*disabled;
             n
         }
         NodeKind::Switch { checked, label, .. } => {
@@ -235,14 +291,33 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             ..
         } => {
             let mut n = A11yNode::group(&node.id, "text_field", placeholder.clone(), rect);
-            n.value = Some(value.clone());
+            n.secure = *keyboard == crate::ir::KeyboardHint::Password;
+            n.value = Some(if n.secure {
+                "•".repeat(value.chars().count())
+            } else {
+                value.clone()
+            });
             n.input_type = Some(keyboard.as_str().into());
             n.focusable = true;
             n.focused = focused;
+            if focused {
+                if let Some((caret, selection)) = edit_state(interaction, &node.id) {
+                    n.caret = Some(caret);
+                    n.selection = Some(selection);
+                }
+                n.preedit = interaction.preedit.as_ref().map(|(text, _)| {
+                    if n.secure {
+                        "•".repeat(text.chars().count())
+                    } else {
+                        text.clone()
+                    }
+                });
+            }
             n
         }
         NodeKind::TextArea(data) => {
             let mut n = A11yNode::group(&node.id, "text_area", data.placeholder.clone(), rect);
+            n.secure = data.secure;
             n.value = Some(if data.secure {
                 "•".repeat(data.value.chars().count())
             } else {
@@ -251,6 +326,19 @@ fn build(node: &Node, layout: &LayoutMap, interaction: &InteractionState) -> A11
             n.input_type = Some(data.keyboard.as_str().into());
             n.focusable = true;
             n.focused = focused;
+            if focused {
+                if let Some((caret, selection)) = edit_state(interaction, &node.id) {
+                    n.caret = Some(caret);
+                    n.selection = Some(selection);
+                }
+                n.preedit = interaction.preedit.as_ref().map(|(text, _)| {
+                    if n.secure {
+                        "•".repeat(text.chars().count())
+                    } else {
+                        text.clone()
+                    }
+                });
+            }
             n
         }
         NodeKind::Slider(data) => {
@@ -543,6 +631,7 @@ mod tests {
                             NodeKind::Button {
                                 label: "Save".into(),
                                 tone: crate::theme::Tone::Neutral,
+                                disabled: false,
                             },
                         ),
                         Node::new(
@@ -637,13 +726,83 @@ mod tests {
                 data.value = "secret".into();
             }
         }
+        // A password keyboard hint makes a single-line Input secure too.
+        if let Some(node) = scene.root.find_mut("name") {
+            if let NodeKind::Input {
+                value, keyboard, ..
+            } = &mut node.kind
+            {
+                *keyboard = crate::ir::KeyboardHint::Password;
+                *value = "hunter2".into();
+            }
+        }
         let atlas = GlyphAtlas::builtin();
         let mut layout = LayoutMap::default();
         layout.solve(&scene.root, [400.0, 500.0], &atlas);
         let tree = scene_tree(&scene, &layout, &InteractionState::default());
         let note = &tree.children[2];
+        assert!(note.secure);
         assert_eq!(note.value.as_deref(), Some("••••••"));
-        assert!(!serde_json::to_string(note).unwrap().contains("secret"));
+        let name = &tree.children[1];
+        assert!(name.secure);
+        assert_eq!(name.value.as_deref(), Some("•••••••"));
+        let json = serde_json::to_string(&tree).unwrap();
+        assert!(!json.contains("secret"));
+        assert!(!json.contains("hunter2"));
+    }
+
+    #[test]
+    fn focused_editable_exports_caret_selection_and_preedit() {
+        let scene = sample();
+        let atlas = GlyphAtlas::builtin();
+        let mut layout = LayoutMap::default();
+        layout.solve(&scene.root, [400.0, 500.0], &atlas);
+        let mut interaction = InteractionState::default();
+        interaction.focused_key = Some("input::name".into());
+        interaction.edit = Some(crate::hit_test::TextEditState {
+            id: "input::name".into(),
+            anchor: 1,
+            caret: 2,
+        });
+        interaction.preedit = Some(("かな".into(), 3));
+
+        let tree = scene_tree(&scene, &layout, &interaction);
+        let name = &tree.children[1];
+        assert!(name.focused);
+        assert_eq!(name.caret, Some(2));
+        assert_eq!(name.selection, Some([1, 2]));
+        assert_eq!(name.preedit.as_deref(), Some("かな"));
+
+        let json = scene_tree_json(&scene, &layout, &interaction);
+        assert!(json.contains("\"caret\":2"), "{json}");
+        assert!(json.contains("\"selection\":[1,2]"), "{json}");
+        assert!(json.contains("\"preedit\":\"かな\""), "{json}");
+    }
+
+    #[test]
+    fn flatten_keeps_paint_order_and_parent_links() {
+        let scene = sample();
+        let atlas = GlyphAtlas::builtin();
+        let mut layout = LayoutMap::default();
+        layout.solve(&scene.root, [400.0, 500.0], &atlas);
+        let tree = scene_tree(&scene, &layout, &InteractionState::default());
+        let flat = flatten(&tree);
+        assert_eq!(flat[0].parent, None);
+        assert!(flat.len() > 3);
+        for (index, node) in flat.iter().enumerate().skip(1) {
+            let parent = node.parent.expect("non-root parent");
+            assert!(parent < index);
+            assert!(flat[parent].node.children.is_empty());
+        }
+        // Children of the root keep their nested order.
+        let root_children: Vec<&str> = flat
+            .iter()
+            .filter(|n| n.parent == Some(0))
+            .map(|n| n.node.id.as_str())
+            .collect();
+        let nested: Vec<&str> = tree.children.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(root_children, nested);
+        assert!(flat.iter().all(|n| n.node.children.is_empty()));
     }
 
     #[test]

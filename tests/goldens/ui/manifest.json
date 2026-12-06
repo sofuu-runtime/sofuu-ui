@@ -1,0 +1,46 @@
+{
+  "app": "examples/ui_golden_states.js",
+  "platform": "android",
+  "device": "budget-small",
+  "states": [
+    "rest",
+    "hover",
+    "pressed",
+    "focused",
+    "disabled"
+  ],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "scales": [
+    "1x",
+    "2x"
+  ],
+  "tolerance": {
+    "max_mae": 1.0,
+    "max_changed": 0
+  },
+  "files": {
+    "light-1x/rest.png": "f35569c44493299fb02857b291e971aa06bb503a698bcb4092ff18826ee06937",
+    "light-1x/hover.png": "03566c11cf9cc1e50c24b7923f76646c5c45432479e1788357bf092db47cbe91",
+    "light-1x/pressed.png": "996c45a6614b9cd502cea1398e61aab832b894ec3c22bae7eca9877eba73faae",
+    "light-1x/focused.png": "a62dd0fe83bb5b299a880026f15528af96f72ee03c42724c6f4be0b60fa4b3cc",
+    "light-1x/disabled.png": "1c645ec602ef908783834813746c3924d3e4c4ea529902f2b287b0c14bf2396b",
+    "light-2x/rest.png": "7f649c1cb6aab256e4d6d7d496e061d4a08732438518488ad5acaab171abd9c7",
+    "light-2x/hover.png": "9d3ff39d9473a93580fa55be02a006cc4b5a1ebeca5c2a3d1279206554b36f0b",
+    "light-2x/pressed.png": "506e04e3dd37303453d577ddb39d0399299e7fddb3acec36aff47cff2c79025e",
+    "light-2x/focused.png": "e8bd6b5e9ee507ecd1fb3e17ce3d1f759114508f811e4bf85f846e6edae1f87c",
+    "light-2x/disabled.png": "5f7fb76cbd68ce915640f3dc9952eb6d6526920abec43373263dc4ac5f125a58",
+    "dark-1x/rest.png": "f86294ce2a194db28b18190575749e6e3d2459a2d238fbb9d1e40197e893f8c7",
+    "dark-1x/hover.png": "23a2a57072c6ad186ce525e326a746ebf00d81d542a2532f2acf348d7709ba8f",
+    "dark-1x/pressed.png": "bf007e037aa6860611d9204e7f7653bc5c4bc65a08c950e562988f7b87f3b33d",
+    "dark-1x/focused.png": "4ee9725199d87e423962efeaedc9199bc18fa30d98772ef13d45358e75e3c0e0",
+    "dark-1x/disabled.png": "106470205bc7cd6dd22ff120d9ac9eac5b74750f2085e001e35b32bc8e13bf68",
+    "dark-2x/rest.png": "7e78a29095d6f4a329f3f194b8d6cf6a3d8ff155af21f9c3ad0e2e64c40ae43f",
+    "dark-2x/hover.png": "fbf46e4a1111c5097308bc9755ac9515fd080f87c2610cef209a169d77bbec21",
+    "dark-2x/pressed.png": "8b0003df3f0079a71937dd78ad059ab0e4bf825aeb43839e2d6a7ea365bca32c",
+    "dark-2x/focused.png": "29d8a8ee1161c462d980989c7a6664aed39f5869e7eb416cc302b7359ddee43c",
+    "dark-2x/disabled.png": "f275746acaef03f216d015f0d53e37602d7b9820c0e3182acab3efc6853a968e"
+  }
+}

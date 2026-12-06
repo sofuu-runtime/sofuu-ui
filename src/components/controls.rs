@@ -237,6 +237,7 @@ pub fn emit_button(
     id: &str,
     label: &str,
     tone: Tone,
+    disabled: bool,
     rect: ComputedRect,
     theme: &Theme,
     atlas: &GlyphAtlas,
@@ -248,27 +249,54 @@ pub fn emit_button(
         return;
     }
     let hit_key = format!("btn::{id}");
-    let hovered = interaction.hovered_key.as_deref() == Some(hit_key.as_str());
-    let pressed = interaction.pressed_key.as_deref() == Some(hit_key.as_str());
+    let hovered = !disabled && interaction.hovered_key.as_deref() == Some(hit_key.as_str());
+    let pressed = !disabled && interaction.pressed_key.as_deref() == Some(hit_key.as_str());
     let hover_target = if pressed {
         1.0
     } else if hovered {
-        0.7
+        // Neutral fills are one low-contrast step apart; use most of the
+        // spring range so hover reads on light cards as well as dark ones.
+        if tone == Tone::Neutral { 0.8 } else { 0.55 }
     } else {
         0.0
     };
     let hover_t = springs.animate(&hit_key, "hover", hover_target, SpringConfig::SNAPPY);
-    interaction.push_hit(rect, HitKind::Button { id: id.to_string() });
+    if !disabled {
+        interaction.push_hit(rect, HitKind::Button { id: id.to_string() });
+    }
 
     dl.push_clip(ClipRect::new(rect.x, rect.y, rect.w, rect.h));
 
-    let (base_bg, hover_bg, fg) = if tone == Tone::Neutral {
-        (theme.surface_1, theme.surface_2, theme.text_primary)
+    let (base_bg, hover_bg, pressed_bg, fg) = if tone == Tone::Neutral {
+        // Neutral buttons sit on both `bg` and `surface_1` cards, so the rest
+        // fill must be one step above `surface_1` to stay visible on either.
+        (
+            theme.surface_2,
+            theme.surface_3,
+            theme.surface_3,
+            theme.text_primary,
+        )
     } else {
         let tc = theme.tone_color(tone);
-        (scale_alpha(tc, 0.16), scale_alpha(tc, 0.28), tc)
+        (
+            scale_alpha(tc, 0.16),
+            scale_alpha(tc, 0.26),
+            scale_alpha(tc, 0.38),
+            tc,
+        )
     };
-    let bg = lerp_rgba8(base_bg, hover_bg, hover_t);
+    let rest = if disabled {
+        scale_alpha(base_bg, 0.55)
+    } else {
+        base_bg
+    };
+    let target_bg = if pressed { pressed_bg } else { hover_bg };
+    let bg = if disabled {
+        rest
+    } else {
+        lerp_rgba8(base_bg, target_bg, hover_t)
+    };
+    let fg = if disabled { scale_alpha(fg, 0.45) } else { fg };
     dl.push_quad(QuadInstance {
         rect: [rect.x, rect.y, rect.w, rect.h],
         radii: [theme.radius_control; 4],
@@ -480,6 +508,7 @@ pub fn emit_input(
     prefix_icon: Option<&str>,
     clearable: bool,
     error: Option<&str>,
+    secure: bool,
     rect: ComputedRect,
     theme: &Theme,
     atlas: &GlyphAtlas,
@@ -575,10 +604,19 @@ pub fn emit_input(
         crate::components::media::emit_icon(icons, "x", box_rect, 14.0, theme.text_muted, dl);
     }
 
+    /* A password keyboard hint masks the field exactly like a secure
+     * TextArea; the raw value stays in the engine for editing only. */
+    let masked;
+    let display: &str = if secure {
+        masked = "•".repeat(value.chars().count());
+        masked.as_str()
+    } else {
+        value
+    };
     let caret_reserve = if focused { 4.0 } else { 0.0 };
     let (shown_start, visible) =
-        tail_window(atlas, value, px, false, (inner_w - caret_reserve).max(4.0));
-    if value.is_empty() {
+        tail_window(atlas, display, px, false, (inner_w - caret_reserve).max(4.0));
+    if display.is_empty() {
         let fitted_ph = fit_text(atlas, placeholder, px, false, inner_w);
         atlas.layout_dl(
             &fitted_ph,
@@ -604,7 +642,7 @@ pub fn emit_input(
         );
     }
     if focused {
-        emit_edit_affordances(
+        let caret_rect = emit_edit_affordances(
             value,
             visible,
             shown_start,
@@ -613,6 +651,7 @@ pub fn emit_input(
             inner_w,
             px,
             interaction.edit.as_ref(),
+            interaction.preedit.as_ref(),
             &hit_key,
             value.len(),
             focus_col,
@@ -620,6 +659,7 @@ pub fn emit_input(
             atlas,
             dl,
         );
+        interaction.caret_rect = caret_rect;
     }
 
     dl.pop_clip();
@@ -681,13 +721,14 @@ fn emit_edit_affordances(
     max_w: f32,
     px: f32,
     edit: Option<&TextEditState>,
+    preedit: Option<&(String, usize)>,
     hit_key: &str,
     fallback_caret: usize,
     focus_col: u32,
     caret_visible: bool,
     atlas: &GlyphAtlas,
     dl: &mut DrawList,
-) {
+) -> Option<[f32; 4]> {
     let style = TextStyle::sans(px, WEIGHT_REGULAR);
     let line_h = px * atlas.line_height_em;
     let (caret_raw, selection) = match edit.filter(|e| e.id == hit_key) {
@@ -761,9 +802,6 @@ fn emit_edit_affordances(
         }
     }
 
-    if !caret_visible {
-        return;
-    }
     let (cx, line_idx) = atlas.x_for_char_index(
         shown,
         to_local(caret_raw),
@@ -772,17 +810,55 @@ fn emit_edit_affordances(
         LineBreak::CharWrap,
     );
     let cy = origin_y + line_idx as f32 * line_h;
-    dl.push_quad(QuadInstance {
-        rect: [origin_x + cx, cy + 1.0, 1.6, (line_h - 2.0).max(10.0)],
-        radii: [0.8; 4],
-        color_top: focus_col,
-        color_bottom: focus_col,
-        border_color: 0,
-        shadow_color: 0,
-        params: [0.0, 0.0, 0.0, 1.0],
-        clip_id: 0,
-        _pad: [0; 3],
-    });
+    let mut caret_rect = [origin_x + cx, cy + 1.0, 1.6, (line_h - 2.0).max(10.0)];
+
+    /* IME composition: paint the marked text at the caret with an underline
+     * and anchor the candidate window to the composition cursor. The value
+     * itself only changes when the host commits the composition. */
+    if let Some((text, cursor)) = preedit.filter(|(text, _)| !text.is_empty()) {
+        let cursor = (*cursor).min(text.len());
+        let (ix, _) = atlas.x_for_char_index(text, cursor, style, None, LineBreak::None);
+        let (compose_w, _) = atlas.measure_styled(text, style);
+        atlas.layout_dl(
+            text,
+            origin_x + cx,
+            cy,
+            px,
+            focus_col,
+            false,
+            None,
+            dl,
+        );
+        let ux = origin_x + cx;
+        let uy = cy + line_h - 1.0;
+        dl.push_quad(QuadInstance {
+            rect: [ux, uy, compose_w.max(1.0), 1.0],
+            radii: [0.0; 4],
+            color_top: focus_col,
+            color_bottom: focus_col,
+            border_color: 0,
+            shadow_color: 0,
+            params: [0.0, 0.0, 0.0, 1.0],
+            clip_id: 0,
+            _pad: [0; 3],
+        });
+        caret_rect[0] += ix;
+    }
+
+    if caret_visible {
+        dl.push_quad(QuadInstance {
+            rect: caret_rect,
+            radii: [0.8; 4],
+            color_top: focus_col,
+            color_bottom: focus_col,
+            border_color: 0,
+            shadow_color: 0,
+            params: [0.0, 0.0, 0.0, 1.0],
+            clip_id: 0,
+            _pad: [0; 3],
+        });
+    }
+    Some(caret_rect)
 }
 
 #[inline]
@@ -1319,7 +1395,7 @@ pub fn emit_textarea(
         dl,
     );
     if focused {
-        emit_edit_affordances(
+        let caret_rect = emit_edit_affordances(
             &data.value,
             &shown,
             0,
@@ -1328,6 +1404,7 @@ pub fn emit_textarea(
             inner_w,
             px,
             interaction.edit.as_ref(),
+            interaction.preedit.as_ref(),
             &hit_key,
             data.value.len(),
             focus_col,
@@ -1335,6 +1412,7 @@ pub fn emit_textarea(
             atlas,
             dl,
         );
+        interaction.caret_rect = caret_rect;
     }
     dl.pop_clip();
 }

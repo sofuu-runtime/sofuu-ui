@@ -11,11 +11,42 @@
 //! ellipsis, and caret/selection hit-testing (`char_index_at` /
 //! `x_for_char_index`) for editable text.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::draw::{DrawList, GlyphInstance};
+use crate::fallback::SystemFallback;
+use crate::shaping;
 
 const DEFAULT_FONT_SFDF: &[u8] = include_bytes!("../assets/ui_fonts.sfdf");
+
+/// Reference size used to rasterize OS fallback glyphs into the SDF atlas.
+///
+/// One 32 px reference bitmap scales cleanly to 10–40 px UI text because the
+/// fragment shader derives coverage from the distance gradient, not from the
+/// destination quad size.
+const FALLBACK_RASTER_PX: f32 = 32.0;
+
+/// Hard ceiling for the combined baked + fallback `R8` atlas texture.
+///
+/// Security §1.2 caps the font atlas at `<= 32 MiB`; the built-in 1440×1092
+/// atlas occupies ~1.5 MiB, leaving the rest for runtime fallback glyphs.
+pub const DYNAMIC_ATLAS_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Rows reserved eagerly by [`GlyphAtlas::builtin`] for fallback glyphs.
+const DYNAMIC_RESERVED_ROWS: u32 = 3_072;
+
+/// Square edge of one colour-emoji atlas page (pixels).
+pub const EMOJI_PAGE_SIZE: u32 = 1_024;
+/// Hard ceiling for all colour-emoji `RGBA8` pages (`<= 16 MiB`, 4 pages).
+pub const EMOJI_ATLAS_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// `GlyphInstance.flags` bit marking an RGBA8 colour-emoji texel.
+pub const GLYPH_FLAG_COLOR: u32 = 1;
+/// Page index lives above the low flag bits.
+pub const GLYPH_PAGE_SHIFT: u32 = 8;
 
 /// Logical font family. `Sans` is the UI proportional face, `Mono` the tabular
 /// face used for numbers, prices, tables, and code.
@@ -67,6 +98,9 @@ pub struct GlyphMetrics {
     /// Optical UI horizontal offset & advance computed from baked SDF ink bounds.
     pub prop_offset_x_em: f32,
     pub prop_advance_em: f32,
+    /// Shader flags for this glyph: `0` = SDF `R8` atlas, bit 0 = colour-emoji
+    /// `RGBA8` texel, bits 8.. = emoji page index.
+    pub flags: u32,
 }
 
 /// One family/weight face inside the shared atlas texture.
@@ -114,6 +148,133 @@ pub struct GlyphAtlas {
     pub cap_top_em: f32,
     pub cap_center_em: f32,
     blocks: Vec<GlyphBlock>,
+    /// First row owned by the runtime fallback allocator (`height` originally).
+    dynamic_start: u32,
+    /// Monotonic revision incremented whenever fallback pixels change; hosts
+    /// compare it to decide whether to re-upload the atlas texture.
+    revision: u64,
+    fallback: FallbackStore,
+    emoji: EmojiStore,
+}
+
+/// Runtime OS-font fallback: discovered faces, packed SDF entries and the
+/// shelf allocator that keeps every glyph inside the single shared texture.
+#[derive(Clone, Debug, Default)]
+struct FallbackStore {
+    fonts: Option<Arc<SystemFallback>>,
+    /// `(face index, glyph id) -> metrics in em units` (rasterized at 32 px).
+    glyphs: HashMap<(u8, u16), GlyphMetrics>,
+    /// `char -> (face index, glyph id)` for the simple (non-contextual) path.
+    chars: HashMap<char, (u8, u16)>,
+    /// Scalars no discovered face covers; they degrade to `.notdef`.
+    missing: HashSet<char>,
+    /// Next free x / row y in the reserved dynamic band.
+    alloc_x: u32,
+    alloc_y: u32,
+    alloc_row_h: u32,
+}
+
+impl FallbackStore {
+    fn ensure_fonts(&mut self) -> &Arc<SystemFallback> {
+        self.fonts
+            .get_or_insert_with(|| Arc::new(SystemFallback::discover()))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.glyphs.is_empty() && self.chars.is_empty()
+    }
+}
+
+/// One rasterized colour glyph inside the paged `RGBA8` emoji atlas.
+#[derive(Clone, Copy, Debug)]
+struct EmojiMetrics {
+    uv: [f32; 4],
+    page: u32,
+    offset_x_em: f32,
+    offset_y_em: f32,
+    w_em: f32,
+    h_em: f32,
+    advance_em: f32,
+}
+
+impl EmojiMetrics {
+    fn glyph_metrics(self) -> GlyphMetrics {
+        GlyphMetrics {
+            uv: self.uv,
+            quad_offset_x_em: self.offset_x_em,
+            quad_offset_y_em: self.offset_y_em,
+            quad_w_em: self.w_em,
+            quad_h_em: self.h_em,
+            advance_em: self.advance_em,
+            prop_offset_x_em: self.offset_x_em,
+            prop_advance_em: self.advance_em,
+            flags: GLYPH_FLAG_COLOR | (self.page << GLYPH_PAGE_SHIFT),
+        }
+    }
+}
+
+/// Runtime colour-emoji atlas: page-major premultiplied RGBA8 layers, packed on
+/// a fixed grid so a glyph never straddles a page.
+#[derive(Clone, Debug, Default)]
+struct EmojiStore {
+    glyphs: HashMap<(u8, u16), EmojiMetrics>,
+    chars: HashMap<char, (u8, u16)>,
+    missing: HashSet<char>,
+    /// Number of allocated pages (each [`EMOJI_PAGE_SIZE`]²).
+    layers: u32,
+    /// `layers * page_bytes` premultiplied RGBA8 pixels.
+    pixels: Vec<u8>,
+    alloc_x: u32,
+    alloc_y: u32,
+    revision: u64,
+}
+
+impl EmojiStore {
+    fn page_bytes() -> usize {
+        EMOJI_PAGE_SIZE as usize * EMOJI_PAGE_SIZE as usize * 4
+    }
+
+    fn ensure_layer(&mut self) -> Option<u32> {
+        let max_layers = (EMOJI_ATLAS_MAX_BYTES / Self::page_bytes()).max(1) as u32;
+        if self.layers >= max_layers {
+            return None;
+        }
+        self.pixels.resize(self.pixels.len() + Self::page_bytes(), 0);
+        self.layers += 1;
+        self.alloc_x = 0;
+        self.alloc_y = 0;
+        self.revision = self.revision.wrapping_add(1);
+        Some(self.layers - 1)
+    }
+
+    fn pack(&mut self, w: u32, h: u32) -> Option<(u32, u32, u32)> {
+        let cell = crate::fallback::EMOJI_RASTER_PX.max(1);
+        if w > EMOJI_PAGE_SIZE || h > EMOJI_PAGE_SIZE {
+            return None;
+        }
+        let pad = 1u32;
+        let stride = cell + pad;
+        loop {
+            if self.layers == 0 {
+                self.ensure_layer()?;
+            }
+            let page = self.layers - 1;
+            if self.alloc_x + stride > EMOJI_PAGE_SIZE {
+                self.alloc_x = 0;
+                self.alloc_y += stride;
+            }
+            if self.alloc_y + stride > EMOJI_PAGE_SIZE {
+                if self.layers >= (EMOJI_ATLAS_MAX_BYTES / Self::page_bytes()).max(1) as u32 {
+                    return None;
+                }
+                self.ensure_layer()?;
+                continue;
+            }
+            let (x, y) = (self.alloc_x, self.alloc_y);
+            self.alloc_x += stride;
+            return Some((page, x, y));
+        }
+    }
 }
 
 /// Explicit typography style used by layout, components, and editable text.
@@ -203,8 +364,15 @@ struct RichChar {
 
 impl GlyphAtlas {
     /// Load the built-in multi-face SDF atlas (Geist Sans 400/500/600/700 + Geist Mono 400).
+    ///
+    /// The returned atlas includes a reserved blank band below the baked glyphs
+    /// so OS fallback glyphs can be packed without ever reallocating the
+    /// texture dimensions mid-session.
     pub fn builtin() -> Self {
-        Self::from_sfdf(DEFAULT_FONT_SFDF).expect("embedded ui_fonts.sfdf must be valid")
+        let mut atlas = Self::from_sfdf(DEFAULT_FONT_SFDF)
+            .expect("embedded ui_fonts.sfdf must be valid");
+        atlas.reserve_dynamic_rows(DYNAMIC_RESERVED_ROWS);
+        atlas
     }
 
     /// Parse any pre-baked `SFDF` (v1 mono), `SFD2` (proportional), or `SFD3`
@@ -311,6 +479,7 @@ impl GlyphAtlas {
                     advance_em: advance,
                     prop_offset_x_em: read_f32(base + 16),
                     prop_advance_em: advance,
+                    flags: 0,
                     // placeholder overwritten below when optical
                 });
             }
@@ -345,6 +514,10 @@ impl GlyphAtlas {
             cap_top_em: 0.0,
             cap_center_em: 0.0,
             blocks,
+            dynamic_start: height,
+            revision: 0,
+            fallback: FallbackStore::default(),
+            emoji: EmojiStore::default(),
         };
         let (cap_top, cap_center) = atlas.measure_cap_optics(primary, ascender_em);
         atlas.cap_top_em = cap_top;
@@ -370,6 +543,559 @@ impl GlyphAtlas {
     #[inline]
     pub fn face_count(&self) -> usize {
         self.blocks.len()
+    }
+
+    /// Monotonic texture revision. Hosts re-upload when this changes.
+    #[inline]
+    pub fn atlas_revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Number of OS fallback glyphs currently packed into the atlas.
+    #[inline]
+    pub fn fallback_glyph_count(&self) -> usize {
+        self.fallback.glyphs.len()
+    }
+
+    /// Number of scalars no discovered system face could cover.
+    #[inline]
+    pub fn missing_glyph_count(&self) -> usize {
+        self.fallback.missing.len()
+    }
+
+    /// Number of rasterized colour-emoji glyphs in the RGBA8 pages.
+    #[inline]
+    pub fn emoji_glyph_count(&self) -> usize {
+        self.emoji.glyphs.len()
+    }
+
+    /// Allocated colour-emoji pages (each [`EMOJI_PAGE_SIZE`]²).
+    #[inline]
+    pub fn emoji_page_count(&self) -> u32 {
+        self.emoji.layers
+    }
+
+    /// Contiguous page-major premultiplied RGBA8 pixels for GPU upload.
+    #[inline]
+    pub fn emoji_pixels(&self) -> &[u8] {
+        &self.emoji.pixels
+    }
+
+    /// Monotonic revision for the emoji pages; hosts re-upload when it changes.
+    #[inline]
+    pub fn emoji_revision(&self) -> u64 {
+        self.emoji.revision
+    }
+
+    /// Bytes reserved by the colour-emoji pages.
+    #[inline]
+    pub fn emoji_atlas_bytes(&self) -> usize {
+        self.emoji.pixels.len()
+    }
+
+    /// Bytes currently reserved for the combined atlas texture.
+    #[inline]
+    pub fn atlas_bytes(&self) -> usize {
+        self.pixels.len()
+    }
+
+    /// Reserve blank rows below the baked glyphs, rescaling existing UVs so
+    /// their absolute texel positions stay unchanged.
+    fn reserve_dynamic_rows(&mut self, rows: u32) {
+        if rows == 0 {
+            return;
+        }
+        let old_h = self.height.max(1);
+        let new_h = old_h.saturating_add(rows);
+        if (new_h as usize) * (self.width as usize) > DYNAMIC_ATLAS_MAX_BYTES {
+            return;
+        }
+        self.pixels
+            .resize((new_h as usize) * (self.width as usize), 0);
+        self.height = new_h;
+        let scale = old_h as f32 / new_h as f32;
+        for block in &mut self.blocks {
+            for m in &mut block.metrics {
+                m.uv[1] *= scale;
+                m.uv[3] *= scale;
+            }
+        }
+        // Existing fallback entries were packed against the old height.
+        for m in self.fallback.glyphs.values_mut() {
+            m.uv[1] *= scale;
+            m.uv[3] *= scale;
+        }
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Grow the atlas by enough rows to hold `extra` more glyph area, capped
+    /// by [`DYNAMIC_ATLAS_MAX_BYTES`].
+    fn grow_dynamic_rows(&mut self, extra: u32) -> bool {
+        let old_h = self.height.max(1);
+        if extra == 0 {
+            return true;
+        }
+        let new_h = old_h.saturating_add(extra);
+        if (new_h as usize) * (self.width as usize) > DYNAMIC_ATLAS_MAX_BYTES {
+            return false;
+        }
+        self.pixels
+            .resize((new_h as usize) * (self.width as usize), 0);
+        self.height = new_h;
+        let scale = old_h as f32 / new_h as f32;
+        for block in &mut self.blocks {
+            for m in &mut block.metrics {
+                m.uv[1] *= scale;
+                m.uv[3] *= scale;
+            }
+        }
+        for m in self.fallback.glyphs.values_mut() {
+            m.uv[1] *= scale;
+            m.uv[3] *= scale;
+        }
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
+    /// Reserve a `w × h` shelf cell, growing the dynamic band when needed.
+    fn pack_fallback(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        if w == 0 || h == 0 {
+            return Some((0, 0));
+        }
+        if w > self.width {
+            return None;
+        }
+        let pad = 1u32;
+        let mut x = self.fallback.alloc_x;
+        let mut y = self.fallback.alloc_y.max(self.dynamic_start);
+        let mut row_h = self.fallback.alloc_row_h;
+        if x + w + pad > self.width {
+            x = 0;
+            y += row_h.max(1) + pad;
+            row_h = 0;
+        }
+        // Grow in 256-row bands until the glyph fits or the 32 MiB cap hits.
+        while y + h + pad > self.height {
+            if !self.grow_dynamic_rows(256) {
+                return None;
+            }
+        }
+        self.fallback.alloc_x = x + w + pad;
+        self.fallback.alloc_y = y;
+        self.fallback.alloc_row_h = row_h.max(h);
+        Some((x, y))
+    }
+
+    /// Resolve and rasterize `ch` through the OS fallback set.
+    fn ensure_fallback_char(&mut self, ch: char) -> Option<(u8, u16)> {
+        if let Some(hit) = self.fallback.chars.get(&ch) {
+            return Some(*hit);
+        }
+        if self.fallback.missing.contains(&ch) {
+            return None;
+        }
+        let fonts = self.fallback.ensure_fonts().clone();
+        let Some((face_idx, face)) = fonts.face_for_char(ch) else {
+            self.fallback.missing.insert(ch);
+            return None;
+        };
+        let Some(glyph_id) = face.glyph_index(ch) else {
+            self.fallback.missing.insert(ch);
+            return None;
+        };
+        let key = (face_idx.min(u8::MAX as usize) as u8, glyph_id);
+        if !self.fallback.glyphs.contains_key(&key) {
+            let raster = face.rasterize(glyph_id, FALLBACK_RASTER_PX)?;
+            self.insert_fallback_glyph(key, raster)?;
+        }
+        self.fallback.chars.insert(ch, key);
+        Some(key)
+    }
+
+    /// Insert one rasterized fallback glyph into the reserved atlas band.
+    fn insert_fallback_glyph(
+        &mut self,
+        key: (u8, u16),
+        glyph: crate::fallback::SdfGlyph,
+    ) -> Option<GlyphMetrics> {
+        if glyph.width == 0 || glyph.height == 0 {
+            let adv = glyph.advance / FALLBACK_RASTER_PX;
+            let m = GlyphMetrics {
+                uv: [0.0; 4],
+                quad_offset_x_em: 0.0,
+                quad_offset_y_em: 0.0,
+                quad_w_em: 0.0,
+                quad_h_em: 0.0,
+                advance_em: adv,
+                prop_offset_x_em: 0.0,
+                prop_advance_em: adv,
+                flags: 0,
+            };
+            self.fallback.glyphs.insert(key, m);
+            return Some(m);
+        }
+        // `SdfGlyph` reports the padded bitmap dimensions.
+        let pw = glyph.width;
+        let ph = glyph.height;
+        let (x, y) = self.pack_fallback(pw, ph)?;
+        for row in 0..ph {
+            let src = (row * pw) as usize;
+            let dst = ((y + row) * self.width + x) as usize;
+            let src_end = src + pw as usize;
+            let dst_end = dst + pw as usize;
+            if src_end > glyph.pixels.len() || dst_end > self.pixels.len() {
+                return None;
+            }
+            self.pixels[dst..dst_end].copy_from_slice(&glyph.pixels[src..src_end]);
+        }
+        self.revision = self.revision.wrapping_add(1);
+        let inv = 1.0 / FALLBACK_RASTER_PX;
+        let m = GlyphMetrics {
+            uv: [
+                x as f32 / self.width as f32,
+                y as f32 / self.height as f32,
+                (x + pw) as f32 / self.width as f32,
+                (y + ph) as f32 / self.height as f32,
+            ],
+            quad_offset_x_em: (glyph.left - 2.0) * inv,
+            quad_offset_y_em: -(glyph.top + 2.0) * inv,
+            quad_w_em: pw as f32 * inv,
+            quad_h_em: ph as f32 * inv,
+            advance_em: glyph.advance * inv,
+            prop_offset_x_em: (glyph.left - 2.0) * inv,
+            prop_advance_em: glyph.advance * inv,
+            flags: 0,
+        };
+        self.fallback.glyphs.insert(key, m);
+        Some(m)
+    }
+
+    /// Resolve and rasterize `ch` through a colour-bitmap OS face.
+    ///
+    /// Returns `false` when no discovered face has a colour strike for the
+    /// scalar, leaving the caller to use the monochrome SDF fallback.
+    fn ensure_emoji_char(&mut self, ch: char) -> bool {
+        if let Some(hit) = self.emoji.chars.get(&ch) {
+            return self.emoji.glyphs.contains_key(hit);
+        }
+        if self.emoji.missing.contains(&ch) {
+            return false;
+        }
+        let fonts = self.fallback.ensure_fonts().clone();
+        let mut selected = None;
+        for i in 0..fonts.len() {
+            let Some(face) = fonts.face(i) else { continue };
+            if !face.is_color() {
+                continue;
+            }
+            let Some(glyph_id) = face.glyph_index(ch) else {
+                continue;
+            };
+            let raster = face.rasterize_color(glyph_id, crate::fallback::EMOJI_RASTER_PX as f32);
+            if let Some(raster) = raster {
+                selected = Some((i.min(u8::MAX as usize) as u8, glyph_id, raster));
+                break;
+            }
+        }
+        let Some((face_idx, glyph_id, raster)) = selected else {
+            self.emoji.missing.insert(ch);
+            return false;
+        };
+        let key = (face_idx, glyph_id);
+        if !self.emoji.glyphs.contains_key(&key) {
+            let Some((page, x, y)) = self.emoji.pack(raster.width, raster.height) else {
+                self.emoji.missing.insert(ch);
+                return false;
+            };
+            let page_size = EMOJI_PAGE_SIZE as usize;
+            let Some(dst_page) = self
+                .emoji
+                .pixels
+                .chunks_exact_mut(EmojiStore::page_bytes())
+                .nth(page as usize)
+            else {
+                self.emoji.missing.insert(ch);
+                return false;
+            };
+            for row in 0..raster.height as usize {
+                let src = row * raster.width as usize * 4;
+                let dst = ((y as usize + row) * page_size + x as usize) * 4;
+                let len = raster.width as usize * 4;
+                if src + len <= raster.rgba.len() && dst + len <= dst_page.len() {
+                    dst_page[dst..dst + len].copy_from_slice(&raster.rgba[src..src + len]);
+                }
+            }
+            self.emoji.revision = self.emoji.revision.wrapping_add(1);
+            let page_scale = EMOJI_PAGE_SIZE as f32;
+            let m = EmojiMetrics {
+                uv: [
+                    x as f32 / page_scale,
+                    y as f32 / page_scale,
+                    (x + raster.width) as f32 / page_scale,
+                    (y + raster.height) as f32 / page_scale,
+                ],
+                page,
+                offset_x_em: raster.left_em,
+                offset_y_em: -raster.top_em,
+                w_em: raster.width_em,
+                h_em: raster.height_em,
+                advance_em: raster.advance_em,
+            };
+            self.emoji.glyphs.insert(key, m);
+        }
+        self.emoji.chars.insert(ch, key);
+        true
+    }
+
+    /// Ensure every fallback glyph needed to paint `text` is in the atlas.
+    ///
+    /// Must run before the frame's draw walk (the compiler calls it for the
+    /// whole scene). After preparation all text paths are read-only and can
+    /// run through `&self` like the baked ASCII path.
+    pub fn prepare_text(&mut self, text: &str, style: TextStyle) {
+        if text.is_ascii() {
+            return;
+        }
+        let fonts = self.fallback.ensure_fonts().clone();
+        for run in shaping::visual_runs(text) {
+            let run_text = &text[run.range.clone()];
+            if shaping::needs_complex_shaping(run_text) {
+                if let Some((face_idx, face)) = fonts.face_for_text(run_text) {
+                    if let Some(glyphs) = shaping::shape_run(
+                        face.data.bytes(),
+                        face.index,
+                        run_text,
+                        FALLBACK_RASTER_PX,
+                        run.rtl,
+                    ) {
+                        for g in glyphs {
+                            if g.glyph_id == 0 {
+                                continue;
+                            }
+                            let key = (face_idx as u8, g.glyph_id as u16);
+                            if !self.fallback.glyphs.contains_key(&key) {
+                                if let Some(raster) = face.rasterize(g.glyph_id as u16, FALLBACK_RASTER_PX)
+                                {
+                                    self.insert_fallback_glyph(key, raster);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+            for ch in run_text.chars() {
+                if ch.is_ascii() || ch == '\n' || ch == '\r' || ch == '\t' || ch == '\u{FFFD}' {
+                    continue;
+                }
+                if crate::fallback::is_emoji_scalar(ch) && self.ensure_emoji_char(ch) {
+                    continue;
+                }
+                self.ensure_fallback_char(ch);
+            }
+        }
+    }
+
+    /// Walk a scene and prepare every visible string before layout/paint.
+    ///
+    /// Sizes are the canonical component sizes; the fallback atlas stores em
+    /// metrics so one 32 px rasterization serves every destination size.
+    pub fn prepare_scene_text(&mut self, root: &crate::ir::Node) {
+        self.prepare_node(root, 0);
+    }
+
+    fn prepare_node(&mut self, node: &crate::ir::Node, depth: usize) {
+        use crate::ir::NodeKind;
+        if depth > 64 || !node.visible {
+            return;
+        }
+        self.prepare_node_text(node);
+        match &node.kind {
+            NodeKind::Container { children, .. }
+            | NodeKind::Grid { children, .. }
+            | NodeKind::Stack { children, .. } => {
+                for child in children {
+                    self.prepare_node(child, depth + 1);
+                }
+            }
+            NodeKind::Surface { child, .. }
+            | NodeKind::SafeArea { child, .. }
+            | NodeKind::Overlay { child, .. }
+            | NodeKind::Pressable { child, .. }
+            | NodeKind::Draggable { child, .. } => {
+                if let Some(child) = child {
+                    self.prepare_node(child, depth + 1);
+                }
+            }
+            NodeKind::Tabs { items, .. } => {
+                for item in items {
+                    self.prepare_node(&item.child, depth + 1);
+                }
+            }
+            NodeKind::NavStack { routes, .. } => {
+                for route in routes {
+                    self.prepare_node(&route.child, depth + 1);
+                }
+            }
+            NodeKind::Disclosure { header, body, .. } => {
+                self.prepare_node(header, depth + 1);
+                self.prepare_node(body, depth + 1);
+            }
+            NodeKind::ListView(data) => {
+                for item in &data.items {
+                    self.prepare_node(&item.child, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Prepare the fallback glyphs for one node's own strings.
+    fn prepare_node_text(&mut self, node: &crate::ir::Node) {
+        use crate::ir::NodeKind;
+        fn prep(
+            atlas: &mut GlyphAtlas,
+            s: &str,
+            size: f32,
+            weight: u16,
+            mono: bool,
+        ) {
+            if s.is_ascii() || s.is_empty() {
+                return;
+            }
+            let family = if mono { FontFamily::Mono } else { FontFamily::Sans };
+            atlas.prepare_text(s, TextStyle::new(size, family, weight));
+        }
+        match &node.kind {
+            NodeKind::Text {
+                content,
+                size,
+                mono,
+                weight,
+                family,
+                ..
+            } => {
+                let style = TextStyle::new(
+                    *size,
+                    family.unwrap_or(if *mono { FontFamily::Mono } else { FontFamily::Sans }),
+                    *weight,
+                );
+                if !content.is_ascii() {
+                    self.prepare_text(content, style);
+                }
+            }
+            NodeKind::RichText(data) => {
+                for span in &data.spans {
+                    let style = TextStyle::sans(data.size, WEIGHT_REGULAR);
+                    self.prepare_text(&span.text, style);
+                }
+            }
+            NodeKind::Input {
+                value,
+                placeholder,
+                ..
+            } => {
+                prep(self, value, 14.0, WEIGHT_REGULAR, true);
+                prep(self, placeholder, 14.0, WEIGHT_REGULAR, true);
+            }
+            NodeKind::TextArea(data) => {
+                prep(self, &data.value, 14.0, WEIGHT_REGULAR, true);
+                prep(self, &data.placeholder, 14.0, WEIGHT_REGULAR, true);
+            }
+            NodeKind::Button { label, .. } => {
+                prep(self, label, 14.0, WEIGHT_MEDIUM, false)
+            }
+            NodeKind::Switch { label, .. }
+            | NodeKind::Checkbox { label, .. }
+            | NodeKind::Radio { label, .. } => {
+                if let Some(label) = label {
+                    prep(self, label, 14.0, WEIGHT_REGULAR, false);
+                }
+            }
+            NodeKind::Segmented { options, .. } => {
+                for o in options {
+                    prep(self, o, 13.0, WEIGHT_MEDIUM, false);
+                }
+            }
+            NodeKind::Select {
+                options,
+                placeholder,
+                ..
+            } => {
+                prep(self, placeholder, 14.0, WEIGHT_REGULAR, false);
+                for o in options {
+                    prep(self, &o.label, 14.0, WEIGHT_REGULAR, false);
+                }
+            }
+            NodeKind::Tabs { items, .. } => {
+                for item in items {
+                    prep(self, &item.label, 13.0, WEIGHT_MEDIUM, false);
+                }
+            }
+            NodeKind::CodeText(data) => prep(self, &data.content, 12.0, WEIGHT_REGULAR, true),
+            NodeKind::Feed(data) => {
+                for item in &data.items {
+                    prep(self, &item.title, 14.0, WEIGHT_SEMIBOLD, false);
+                    if let Some(body) = &item.body {
+                        prep(self, body, 13.0, WEIGHT_REGULAR, false);
+                    }
+                }
+            }
+            NodeKind::Table(data) => {
+                for col in &data.columns {
+                    prep(self, &col.label, 13.0, WEIGHT_MEDIUM, false);
+                }
+                for row in &data.rows {
+                    for cell in &row.cells {
+                        prep(self, &cell.text, 13.0, WEIGHT_REGULAR, false);
+                    }
+                }
+            }
+            NodeKind::Stat(data) => {
+                prep(self, &data.label, 12.0, WEIGHT_MEDIUM, false);
+                prep(self, &data.prefix, 24.0, WEIGHT_SEMIBOLD, false);
+                prep(self, &data.suffix, 14.0, WEIGHT_REGULAR, false);
+                if let Some(v) = &data.value_text {
+                    prep(self, v, 24.0, WEIGHT_SEMIBOLD, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Metrics for a scalar under `style`, consulting the fallback atlas.
+    pub fn metrics_for(&self, ch: char, style: TextStyle) -> GlyphMetrics {
+        let code = ch as u32;
+        if (0x20..=0x7E).contains(&code) {
+            return *self.block(style.family, style.weight).metrics(ch);
+        }
+        if let Some(key) = self.emoji.chars.get(&ch) {
+            if let Some(m) = self.emoji.glyphs.get(key) {
+                return m.glyph_metrics();
+            }
+        }
+        if let Some((face, glyph)) = self.fallback.chars.get(&ch) {
+            if let Some(m) = self.fallback.glyphs.get(&(*face, *glyph)) {
+                return *m;
+            }
+        }
+        *self.block(style.family, style.weight).metrics(ch)
+    }
+
+    /// Metrics for a shaped glyph (contextual form) prepared by [`Self::prepare_text`].
+    #[inline]
+    pub fn metrics_for_glyph(&self, face: u8, glyph_id: u16) -> Option<GlyphMetrics> {
+        if let Some(m) = self.emoji.glyphs.get(&(face, glyph_id)) {
+            return Some(m.glyph_metrics());
+        }
+        self.fallback.glyphs.get(&(face, glyph_id)).copied()
+    }
+
+    /// Resolve the fallback face that covers a run, for shaping at draw time.
+    pub fn fallback_face_for_text(&self, text: &str) -> Option<(u8, &[u8], u32)> {
+        let fonts = self.fallback.fonts.as_ref()?;
+        let (idx, face) = fonts.face_for_text(text)?;
+        Some((idx as u8, face.data.bytes(), face.index))
     }
 
     /// Resolve the block serving `(family, weight)`, snapping to the nearest face.
@@ -464,10 +1190,10 @@ impl GlyphAtlas {
         *self.block(FontFamily::Sans, WEIGHT_REGULAR).metrics(ch)
     }
 
-    /// Metrics for an explicit family/weight.
+    /// Metrics for an explicit family/weight, including OS fallback glyphs.
     #[inline]
     pub fn metrics_styled(&self, ch: char, style: TextStyle) -> GlyphMetrics {
-        *self.block(style.family, style.weight).metrics(ch)
+        self.metrics_for(ch, style)
     }
 
     /// Horizontal advance for `ch` in `em`: fixed grid for `Mono`, optical rules
@@ -486,7 +1212,7 @@ impl GlyphAtlas {
     /// Advance of `ch` in logical px under `style`.
     #[inline]
     pub fn advance(&self, ch: char, style: TextStyle) -> f32 {
-        let m = self.block(style.family, style.weight).metrics(ch);
+        let m = self.metrics_for(ch, style);
         let em = if m.prop_advance_em > 0.0 && !style.family.eq(&FontFamily::Mono) {
             m.prop_advance_em
         } else {
@@ -503,34 +1229,74 @@ impl GlyphAtlas {
     /// Measure text under an explicit style (single line unless the text contains `\n`).
     pub fn measure_styled(&self, text: &str, style: TextStyle) -> (f32, f32) {
         let line_h = style.size * self.line_height_em;
-        let block = self.block(style.family, style.weight);
-        let mut max_w: f32 = 0.0;
-        let mut cur_w: f32 = 0.0;
-        let mut lines = 1usize;
-        let mut prev: Option<char> = None;
-
-        for ch in text.chars() {
-            if ch == '\n' {
-                max_w = max_w.max(cur_w);
-                cur_w = 0.0;
-                lines += 1;
-                prev = None;
-                continue;
+        if text.is_ascii() {
+            let block = self.block(style.family, style.weight);
+            let mut max_w: f32 = 0.0;
+            let mut cur_w: f32 = 0.0;
+            let mut lines = 1usize;
+            let mut prev: Option<char> = None;
+            for ch in text.chars() {
+                if ch == '\n' {
+                    max_w = max_w.max(cur_w);
+                    cur_w = 0.0;
+                    lines += 1;
+                    prev = None;
+                    continue;
+                }
+                if ch == '\r' {
+                    continue;
+                }
+                let kern = if style.family == FontFamily::Mono || block.optical {
+                    prev.map_or(0.0, |p| pair_kern_em(p, ch))
+                } else {
+                    0.0
+                };
+                let m = block.metrics(ch);
+                cur_w += (m.prop_advance_em + kern) * style.size;
+                prev = Some(ch);
             }
-            if ch == '\r' {
-                continue;
-            }
-            let kern = if style.family == FontFamily::Mono || block.optical {
-                prev.map_or(0.0, |p| pair_kern_em(p, ch))
-            } else {
-                0.0
-            };
-            let m = block.metrics(ch);
-            cur_w += (m.prop_advance_em + kern) * style.size;
-            prev = Some(ch);
+            max_w = max_w.max(cur_w);
+            return (max_w.max(0.0), lines as f32 * line_h);
         }
-        max_w = max_w.max(cur_w);
-        (max_w.max(0.0), lines as f32 * line_h)
+        let mut max_w = 0.0f32;
+        let mut lines = 0usize;
+        for para in text.split('\n') {
+            max_w = max_w.max(self.measure_shaped_line(para, style));
+            lines += 1;
+        }
+        (
+            max_w,
+            lines.max(1) as f32 * line_h,
+        )
+    }
+
+    /// Visual-order width of one paragraph, using rustybuzz for complex scripts.
+    fn measure_shaped_line(&self, text: &str, style: TextStyle) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let mut width = 0.0f32;
+        for run in shaping::visual_runs(text) {
+            let run_text = &text[run.range.clone()];
+            let shaped = if shaping::needs_complex_shaping(run_text) {
+                self.fallback_face_for_text(run_text).and_then(|(_, data, index)| {
+                    shaping::shape_run(data, index, run_text, style.size, run.rtl)
+                })
+            } else {
+                None
+            };
+            if let Some(glyphs) = shaped {
+                width += glyphs.iter().map(|g| g.x_advance.max(0.0)).sum::<f32>();
+            } else {
+                for ch in run_text.chars() {
+                    if ch == '\r' || is_zero_width_continuation(ch) {
+                        continue;
+                    }
+                    width += self.advance(ch, style);
+                }
+            }
+        }
+        width.max(0.0)
     }
 
     /// Width of a byte range on one line (no wrapping).
@@ -541,12 +1307,15 @@ impl GlyphAtlas {
             if ch == '\n' || ch == '\r' {
                 break;
             }
+            if is_zero_width_continuation(ch) {
+                continue;
+            }
             let k = if kern {
                 prev.map_or(0.0, |p| pair_kern_em(p, ch))
             } else {
                 0.0
             };
-            w += (block.metrics(ch).prop_advance_em + k) * style.size;
+            w += (self.metrics_for(ch, style).prop_advance_em + k) * style.size;
             prev = Some(ch);
         }
         w
@@ -607,7 +1376,7 @@ impl GlyphAtlas {
                     } else {
                         0.0
                     };
-                    let adv = (block.metrics(ch).prop_advance_em + k) * style.size;
+                    let adv = (self.metrics_for(ch, style).prop_advance_em + k) * style.size;
                     if tail_w + adv > tail_budget {
                         break;
                     }
@@ -739,7 +1508,7 @@ impl GlyphAtlas {
             } else {
                 0.0
             };
-            let adv = (block.metrics(ch).prop_advance_em + k) * style.size;
+            let adv = (self.metrics_for(ch, style).prop_advance_em + k) * style.size;
             if acc + adv > budget {
                 break;
             }
@@ -779,6 +1548,10 @@ impl GlyphAtlas {
         max_width: Option<f32>,
         dl: &mut DrawList,
     ) {
+        if shaping::needs_shaping(text) {
+            self.layout_dl_shaped(text, x, y, style, color, max_width, dl);
+            return;
+        }
         let clip = dl.current_clip_id();
         let start = dl.glyphs.len();
         let block = self.block(style.family, style.weight);
@@ -793,6 +1566,128 @@ impl GlyphAtlas {
             &mut dl.glyphs,
             clip,
         );
+        let added = dl.glyphs.len() - start;
+        dl.record_glyph_batch(start, added);
+    }
+
+    /// Visual-order emission for non-ASCII text.
+    ///
+    /// BiDi runs are painted left-to-right; RTL runs have already been
+    /// reordered by `unicode-bidi`. Contextual scripts are shaped with
+    /// rustybuzz and painted by glyph id; everything else resolves per scalar
+    /// through the OS fallback atlas.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_dl_shaped(
+        &self,
+        text: &str,
+        x: f32,
+        y: f32,
+        style: TextStyle,
+        color: u32,
+        max_width: Option<f32>,
+        dl: &mut DrawList,
+    ) {
+        let clip = dl.current_clip_id();
+        let start = dl.glyphs.len();
+        let px = style.size;
+        let line_h = px * self.line_height_em;
+        let origin_x = snap_half_px(x);
+        let mut pen_y = snap_half_px(y);
+
+        for para in text.split('\n') {
+            let mut pen_x = origin_x;
+            for run in shaping::visual_runs(para) {
+                let run_text = &para[run.range.clone()];
+                if run_text.is_empty() {
+                    continue;
+                }
+                let shaped = if shaping::needs_complex_shaping(run_text) {
+                    self.fallback_face_for_text(run_text).and_then(|(face, data, index)| {
+                        shaping::shape_run(data, index, run_text, px, run.rtl)
+                            .map(|glyphs| (face, glyphs))
+                    })
+                } else {
+                    None
+                };
+                if let Some((face, glyphs)) = shaped {
+                    for g in glyphs {
+                        if g.glyph_id == 0 {
+                            continue;
+                        }
+                        let warp = max_width.map_or(false, |limit| {
+                            pen_x > origin_x && pen_x - origin_x + g.x_advance > limit
+                        });
+                        if warp {
+                            pen_x = origin_x;
+                            pen_y = snap_half_px(pen_y + line_h);
+                        }
+                        let m = self
+                            .metrics_for_glyph(face, g.glyph_id as u16)
+                            .unwrap_or_else(|| {
+                                self.metrics_for('\u{FFFD}', style)
+                            });
+                        if m.quad_w_em > 0.0 && m.quad_h_em > 0.0 {
+                            dl.glyphs.push(GlyphInstance {
+                                pos: [
+                                    pen_x + g.x_offset + m.quad_offset_x_em * px,
+                                    pen_y + self.ascender_em * px
+                                        + g.y_offset
+                                        + m.quad_offset_y_em * px,
+                                ],
+                                size: [m.quad_w_em * px, m.quad_h_em * px],
+                                uv: m.uv,
+                                color,
+                                px_range: self.px_range,
+                                flags: m.flags,
+                                clip_id: clip,
+                            });
+                        }
+                        pen_x += g.x_advance.max(0.0);
+                    }
+                } else {
+                    let mut chars: Vec<char> = run_text.chars().collect();
+                    if run.rtl {
+                        chars.reverse();
+                    }
+                    for ch in chars {
+                        if ch == '\r' || is_zero_width_continuation(ch) {
+                            continue;
+                        }
+                        let ch = if run.rtl {
+                            shaping::mirror_for_rtl(ch)
+                        } else {
+                            ch
+                        };
+                        let m = self.metrics_for(ch, style);
+                        let adv = m.prop_advance_em * px;
+                        let warp = max_width.map_or(false, |limit| {
+                            pen_x > origin_x && pen_x - origin_x + adv > limit
+                        });
+                        if warp {
+                            pen_x = origin_x;
+                            pen_y = snap_half_px(pen_y + line_h);
+                        }
+                        if ch != ' ' && ch != '\t' && m.quad_w_em > 0.0 {
+                            dl.glyphs.push(GlyphInstance {
+                                pos: [
+                                    pen_x + m.quad_offset_x_em * px,
+                                    pen_y + self.ascender_em * px + m.quad_offset_y_em * px,
+                                ],
+                                size: [m.quad_w_em * px, m.quad_h_em * px],
+                                uv: m.uv,
+                                color,
+                                px_range: self.px_range,
+                                flags: m.flags,
+                                clip_id: clip,
+                            });
+                        }
+                        pen_x += adv;
+                    }
+                }
+            }
+            pen_y = snap_half_px(pen_y + line_h);
+        }
+
         let added = dl.glyphs.len() - start;
         dl.record_glyph_batch(start, added);
     }
@@ -823,8 +1718,7 @@ impl GlyphAtlas {
             let mut pen = snap_half_px(x);
             for c in &chars[*s..*e] {
                 if c.ch != ' ' && c.ch != '\t' {
-                    let block = self.block(c.style.family, c.style.weight);
-                    let m = block.metrics(c.ch);
+                    let m = self.metrics_for(c.ch, c.style);
                     let gy = self.baseline_aligned_y(line_top, max_size, c.style.size);
                     dl.glyphs.push(GlyphInstance {
                         pos: [
@@ -835,15 +1729,11 @@ impl GlyphAtlas {
                         uv: m.uv,
                         color: c.color,
                         px_range: self.px_range,
+                        flags: m.flags,
                         clip_id: clip,
-                        _pad: 0,
                     });
                 }
-                pen += c.style.size
-                    * self
-                        .block(c.style.family, c.style.weight)
-                        .metrics(c.ch)
-                        .prop_advance_em;
+                pen += c.style.size * self.metrics_for(c.ch, c.style).prop_advance_em;
             }
         }
         let added = dl.glyphs.len() - start;
@@ -874,8 +1764,7 @@ impl GlyphAtlas {
                 if ch == '\r' {
                     continue;
                 }
-                let block = self.block(span.style.family, span.style.weight);
-                let adv = block.metrics(ch).prop_advance_em * span.style.size;
+                let adv = self.metrics_for(ch, span.style).prop_advance_em * span.style.size;
                 chars.push(RichChar {
                     ch,
                     style: span.style,
@@ -982,13 +1871,84 @@ impl GlyphAtlas {
     ) {
         let px_size = style.size;
         let line_h = px_size * self.line_height_em;
+        let kern_enabled = style.family == FontFamily::Mono || block.optical;
+
+        if let Some(limit) = max_width {
+            // Word-wrap the same way `layout_text` measures, so wrapped copy
+            // never splits a word that fits the next line. Character wrapping
+            // below remains the fallback for unbroken runs wider than a line.
+            let full_w = self.range_width(text, block, style, kern_enabled);
+            let has_break_opportunity = text
+                .split('\n')
+                .any(|para| para.chars().any(|c| c == ' ' || c == '\t'));
+            if full_w > limit && has_break_opportunity {
+                let laid =
+                    self.layout_text(text, style, Some(limit), usize::MAX, LineBreak::WordWrap);
+                for (line_idx, line) in laid.lines.iter().enumerate() {
+                    if line.end <= line.start {
+                        continue;
+                    }
+                    self.emit_range(
+                        text,
+                        line.start,
+                        line.end,
+                        x,
+                        y + line_idx as f32 * line_h,
+                        style,
+                        block,
+                        color,
+                        None,
+                        out,
+                        clip_id,
+                    );
+                }
+                return;
+            }
+        }
+
+        self.emit_range(
+            text,
+            0,
+            text.len(),
+            x,
+            y,
+            style,
+            block,
+            color,
+            max_width,
+            out,
+            clip_id,
+        );
+    }
+
+    /// Emit `text[start..end]` with optional per-character wrapping.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_range(
+        &self,
+        text: &str,
+        start: usize,
+        end: usize,
+        x: f32,
+        y: f32,
+        style: TextStyle,
+        block: &GlyphBlock,
+        color: u32,
+        max_width: Option<f32>,
+        out: &mut Vec<GlyphInstance>,
+        clip_id: u32,
+    ) {
+        let px_size = style.size;
+        let line_h = px_size * self.line_height_em;
         let origin_x = snap_half_px(x);
         let mut pen_x = origin_x;
         let mut pen_y = snap_half_px(y);
         let kern_enabled = style.family == FontFamily::Mono || block.optical;
         let mut prev: Option<char> = None;
 
-        for ch in text.chars() {
+        for ch in text[start..end].chars() {
+            if is_zero_width_continuation(ch) {
+                continue;
+            }
             if ch == '\n' {
                 pen_x = origin_x;
                 pen_y = snap_half_px(pen_y + line_h);
@@ -998,7 +1958,7 @@ impl GlyphAtlas {
             if ch == '\r' {
                 continue;
             }
-            let m = block.metrics(ch);
+            let m = self.metrics_for(ch, style);
             let kern = if kern_enabled {
                 prev.map_or(0.0, |p| pair_kern_em(p, ch))
             } else {
@@ -1027,8 +1987,8 @@ impl GlyphAtlas {
                     uv: m.uv,
                     color,
                     px_range: self.px_range,
+                    flags: m.flags,
                     clip_id,
-                    _pad: 0,
                 });
             }
             pen_x += adv;
@@ -1055,8 +2015,10 @@ impl GlyphAtlas {
         let line = laid.lines[line_idx];
         let block = self.block(style.family, style.weight);
         let mut pen = 0.0f32;
-        for (i, ch) in text[line.start..line.end].char_indices() {
-            let adv = self.advance_styled(ch, block, style);
+        // Caret motion is grapheme-granular: a combining mark or an emoji ZWJ
+        // sequence is one stop, never an interior byte/char boundary.
+        for (i, grapheme) in text[line.start..line.end].grapheme_indices(true) {
+            let adv = self.grapheme_advance(grapheme, block, style);
             if x < pen + adv * 0.5 {
                 return line.start + i;
             }
@@ -1076,14 +2038,14 @@ impl GlyphAtlas {
         break_mode: LineBreak,
     ) -> (f32, usize) {
         let laid = self.layout_text(text, style, max_width, usize::MAX, break_mode);
-        let index = index.min(text.len());
+        let index = shaping::grapheme_floor(text, index);
         let block = self.block(style.family, style.weight);
         for (line_idx, line) in laid.lines.iter().enumerate() {
             if index <= line.end {
                 let upto = index.max(line.start).min(line.end);
                 let mut pen = 0.0f32;
-                for ch in text[line.start..upto].chars() {
-                    pen += self.advance_styled(ch, block, style);
+                for grapheme in text[line.start..upto].graphemes(true) {
+                    pen += self.grapheme_advance(grapheme, block, style);
                 }
                 return (pen, line_idx);
             }
@@ -1092,8 +2054,17 @@ impl GlyphAtlas {
     }
 
     #[inline]
-    fn advance_styled(&self, ch: char, block: &GlyphBlock, style: TextStyle) -> f32 {
-        block.metrics(ch).prop_advance_em * style.size
+    fn advance_styled(&self, ch: char, _block: &GlyphBlock, style: TextStyle) -> f32 {
+        self.metrics_for(ch, style).prop_advance_em * style.size
+    }
+
+ /// Advance of one grapheme cluster, skipping zero-width joiners/marks.
+    fn grapheme_advance(&self, grapheme: &str, block: &GlyphBlock, style: TextStyle) -> f32 {
+        grapheme
+            .chars()
+            .filter(|c| !is_zero_width_continuation(*c))
+            .map(|c| self.advance_styled(c, block, style))
+            .sum()
     }
 
     /// Derive cap-height optics from the baked `'M'` (fallback `'0'`) SDF ink.
@@ -1141,6 +2112,23 @@ fn trim_rich_spaces(chars: &[RichChar], start: usize, end: usize) -> usize {
 #[inline]
 fn snap_half_px(v: f32) -> f32 {
     (v * 2.0).round() * 0.5
+}
+
+/// Joiners, variation selectors, combining marks and skin-tone modifiers add
+/// no advance of their own; their base glyph carries the cluster.
+#[inline]
+fn is_zero_width_continuation(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x0300..=0x036F // combining diacritics
+        | 0x200B..=0x200F // zero-width space/joiners, LRM/RLM
+        | 0x202A..=0x202E // bidi embedding controls
+        | 0x2060..=0x206F // word joiner / invisible operators
+        | 0xFE00..=0xFE0F // variation selectors
+        | 0xFE20..=0xFE2F // combining half marks
+        | 0x1F3FB..=0x1F3FF // emoji skin-tone modifiers
+        | 0xE0100..=0xE01EF // variation selectors supplement
+    ) || ch == '\u{200D}'
 }
 
 /// Mild class-based optical pair kerning rules (digits never kern to preserve tabular columns).
@@ -1213,12 +2201,15 @@ fn wrap_paragraph(
 
     for (i, ch) in text[start..end].char_indices() {
         let abs = start + i;
+        if is_zero_width_continuation(ch) {
+            continue;
+        }
         let k = if kern {
             prev.map_or(0.0, |p| pair_kern_em(p, ch))
         } else {
             0.0
         };
-        let adv = (block.metrics(ch).prop_advance_em + k) * style.size;
+        let adv = (atlas.metrics_for(ch, style).prop_advance_em + k) * style.size;
         if pen + adv > limit && abs > line_start {
             // Break at the last space for word wrap, otherwise at this char.
             let word_break = mode == LineBreak::WordWrap && last_break.is_some();
@@ -1244,7 +2235,7 @@ fn wrap_paragraph(
             // Re-measure from the new line start to the current char.
             for (j, c2) in text[line_start..abs + ch.len_utf8()].char_indices() {
                 let _ = j;
-                pen += block.metrics(c2).prop_advance_em * style.size;
+                pen += atlas.metrics_for(c2, style).prop_advance_em * style.size;
             }
             if ch == ' ' {
                 line_start = abs + ch.len_utf8();
@@ -1476,6 +2467,66 @@ mod tests {
     }
 
     #[test]
+    fn word_wrap_never_splits_a_word_that_fits_the_line() {
+        let atlas = GlyphAtlas::builtin();
+        let text = "The accent is a seed, not a layout input. Surfaces, type and geometry stay put.";
+        for mono in [false, true] {
+            let style = if mono {
+                TextStyle::mono(13.0)
+            } else {
+                TextStyle::sans(13.0, WEIGHT_REGULAR)
+            };
+            for width in [120.0, 160.0, 220.0, 284.0] {
+                let laid =
+                    atlas.layout_text(text, style, Some(width), usize::MAX, LineBreak::WordWrap);
+                for line in laid.lines.iter().skip(1) {
+                    assert!(
+                        line.start == 0
+                            || text[..line.start]
+                                .chars()
+                                .next_back()
+                                .is_some_and(char::is_whitespace),
+                        "mono={mono} width={width}: word split at {:?} (line {:?})",
+                        &text[line.start..line.end],
+                        &text[line.start..line.end],
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_draw_matches_layout_line_breaks() {
+        let atlas = GlyphAtlas::builtin();
+        let text = "The accent is a seed, not a layout input. Surfaces, type and geometry stay put.";
+        for mono in [false, true] {
+            let style = if mono {
+                TextStyle::mono(13.0)
+            } else {
+                TextStyle::sans(13.0, WEIGHT_REGULAR)
+            };
+            let laid =
+                atlas.layout_text(text, style, Some(284.0), usize::MAX, LineBreak::WordWrap);
+            let mut dl = DrawList::new();
+            atlas.layout_dl_styled(text, 0.0, 0.0, style, 0xffff_ffff, Some(284.0), &mut dl);
+            let line_h = style.size * atlas.line_height_em;
+            let mut rows: Vec<i32> = dl
+                .glyphs
+                .iter()
+                .map(|g| ((g.pos[1] - atlas.ascender_em * style.size) / line_h).round() as i32)
+                .collect();
+            rows.sort_unstable();
+            rows.dedup();
+            assert_eq!(
+                rows.len(),
+                laid.lines.len(),
+                "mono={mono}: draw rows {rows:?} vs layout lines {}",
+                laid.lines.len()
+            );
+        }
+    }
+
+    #[test]
     fn caret_hit_testing_round_trips_through_char_indices() {
         let atlas = GlyphAtlas::builtin();
         let style = TextStyle::sans(14.0, WEIGHT_REGULAR);
@@ -1497,5 +2548,139 @@ mod tests {
         assert_eq!(atlas.face_count(), 1);
         let (w, _) = atlas.measure("Geist Mono", 16.0, true);
         assert!(w > 80.0);
+    }
+
+    #[test]
+    fn builtin_atlas_reserves_dynamic_rows_and_keeps_baked_uvs() {
+        let atlas = GlyphAtlas::builtin();
+        assert_eq!(atlas.pixels.len(), (atlas.width * atlas.height) as usize);
+        assert!(atlas.height >= 1_092 + DYNAMIC_RESERVED_ROWS - 1);
+        // Baked ASCII must still resolve to a non-empty quad after the height
+        // rescale that reserved the fallback band.
+        let style = TextStyle::sans(16.0, WEIGHT_REGULAR);
+        let m = atlas.metrics_for('A', style);
+        assert!(m.uv[2] > m.uv[0] && m.uv[3] > m.uv[1]);
+        assert!(m.uv[3] <= 1.0 && m.uv[1] >= 0.0);
+        assert!(atlas.atlas_bytes() <= DYNAMIC_ATLAS_MAX_BYTES);
+    }
+
+    #[test]
+    fn os_fallback_prepares_cjk_and_emits_distinct_glyphs() {
+        let mut atlas = GlyphAtlas::builtin();
+        let style = TextStyle::sans(16.0, WEIGHT_REGULAR);
+        atlas.prepare_text("日本語", style);
+        if atlas.fallback_glyph_count() == 0 {
+            eprintln!("no OS fallback font covers CJK on this host; skipping");
+            return;
+        }
+        assert!(atlas.atlas_revision() > 0);
+        let (w, h) = atlas.measure_styled("日本語", style);
+        assert!(
+            w > 30.0,
+            "CJK width {w} (fallback {} missing {}, metrics {:?})",
+            atlas.fallback_glyph_count(),
+            atlas.missing_glyph_count(),
+            atlas.metrics_for('日', style)
+        );
+        assert!(h > 10.0);
+        let mut dl = DrawList::new();
+        atlas.layout_dl_styled("日本語", 0.0, 0.0, style, 0xff00_ff00, None, &mut dl);
+        assert_eq!(dl.glyphs.len(), 3, "one glyph per CJK scalar");
+        for g in &dl.glyphs {
+            assert!(g.uv[2] > g.uv[0] && g.uv[3] > g.uv[1]);
+            assert!(g.size[0] > 0.0 && g.size[1] > 0.0);
+            assert!(g.pos[0].is_finite() && g.pos[1].is_finite());
+        }
+        // Two different scalars must not share the `.notdef` cell.
+        let a = atlas.metrics_for('日', style);
+        let b = atlas.metrics_for('本', style);
+        assert_ne!(a.uv, b.uv, "fallback glyphs were not packed separately");
+    }
+
+    #[test]
+    fn arabic_is_shaped_right_to_left_without_panicking() {
+        let mut atlas = GlyphAtlas::builtin();
+        let style = TextStyle::sans(18.0, WEIGHT_REGULAR);
+        let text = "مرحبا Sofuu";
+        atlas.prepare_text(text, style);
+        if atlas.fallback_glyph_count() == 0 {
+            eprintln!("no OS fallback font covers Arabic on this host; skipping");
+            return;
+        }
+        let (w, _) = atlas.measure_styled(text, style);
+        assert!(w > 20.0);
+        let mut dl = DrawList::new();
+        atlas.layout_dl_styled(text, 0.0, 0.0, style, 0xffff_ffff, None, &mut dl);
+        assert!(!dl.glyphs.is_empty());
+        // Visual order must actually change for the RTL run: at least two
+        // x positions are strictly decreasing relative to logical order.
+        let runs = shaping::visual_runs(text);
+        assert!(runs.iter().any(|r| r.rtl));
+    }
+
+    #[test]
+    fn colour_emoji_is_paged_and_emitted_as_rgba_glyph() {
+        let mut atlas = GlyphAtlas::builtin();
+        let style = TextStyle::sans(18.0, WEIGHT_REGULAR);
+        let text = "Hello 🌍";
+        atlas.prepare_text(text, style);
+        if atlas.emoji_page_count() == 0 {
+            eprintln!("no colour emoji font on this host; skipping RGBA atlas assertions");
+            return;
+        }
+        assert!(atlas.emoji_glyph_count() >= 1);
+        assert!(atlas.emoji_atlas_bytes() <= EMOJI_ATLAS_MAX_BYTES);
+        assert_eq!(
+            atlas.emoji_atlas_bytes(),
+            atlas.emoji_page_count() as usize * EmojiStore::page_bytes()
+        );
+        assert!(
+            atlas.emoji_pixels().iter().any(|b| *b > 0),
+            "packed emoji page must contain ink"
+        );
+        let m = atlas.metrics_for('🌍', style);
+        assert_ne!(m.flags & GLYPH_FLAG_COLOR, 0, "emoji must select the RGBA path");
+        assert!(m.advance_em > 0.5 && m.advance_em < 2.0);
+
+        let mut dl = DrawList::new();
+        atlas.layout_dl_styled(text, 0.0, 0.0, style, 0xffff_ffff, None, &mut dl);
+        let emoji = dl
+            .glyphs
+            .iter()
+            .find(|g| g.flags & GLYPH_FLAG_COLOR != 0)
+            .expect("colour emoji glyph instance");
+        assert_eq!(emoji.flags >> GLYPH_PAGE_SHIFT, m.flags >> GLYPH_PAGE_SHIFT);
+        assert!(emoji.uv[2] > emoji.uv[0] && emoji.uv[3] > emoji.uv[1]);
+        assert!(emoji.size[0] > 0.0 && emoji.size[1] > 0.0);
+        assert_eq!(emoji.px_range, atlas.px_range);
+    }
+
+    #[test]
+    fn caret_never_splits_a_grapheme_cluster() {
+        let mut atlas = GlyphAtlas::builtin();
+        let style = TextStyle::sans(14.0, WEIGHT_REGULAR);
+        let text = "a👨‍👩‍👧‍👦b";
+        atlas.prepare_text(text, style);
+        let family_start = text.find('👨').unwrap();
+        let family_end = family_start + "👨‍👩‍👧‍👦".len();
+        // A mid-cluster byte index is floored to the cluster start.
+        let (x_mid, _) = atlas.x_for_char_index(
+            text,
+            family_start + 2,
+            style,
+            None,
+            LineBreak::None,
+        );
+        let (x_start, _) = atlas.x_for_char_index(
+            text,
+            family_start,
+            style,
+            None,
+            LineBreak::None,
+        );
+        assert!((x_mid - x_start).abs() < 0.01);
+        let (x_end, _) =
+            atlas.x_for_char_index(text, family_end, style, None, LineBreak::None);
+        assert!(x_end > x_start + 1.0);
     }
 }

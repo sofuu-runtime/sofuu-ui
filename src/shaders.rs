@@ -21,6 +21,13 @@ pub const METAL_SRC: &str = include_str!("../shaders/msl/ui_shaders.metal");
 /// [`METAL_SRC`] with a trailing NUL, ready for `newLibraryWithSource:`.
 pub const METAL_SRC_NUL: &str = concat!(include_str!("../shaders/msl/ui_shaders.metal"), "\0");
 
+/// Precompiled Metal library produced by `build.rs` from [`METAL_SRC`].
+///
+/// Empty when the Apple Metal toolchain was unavailable; native hosts then
+/// fall back to compiling [`METAL_SRC`] at runtime. Precompiling avoids the
+/// runtime compiler XPC service on hosts where it is unavailable.
+pub const METAL_LIB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ui_shaders.metallib"));
+
 /// OpenGL 3.3 core source (desktop Linux / Windows).
 pub const GLSL_330_SRC: &str = include_str!("../shaders/glsl/ui_shaders_330.glsl");
 

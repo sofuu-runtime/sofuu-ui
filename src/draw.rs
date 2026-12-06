@@ -194,7 +194,9 @@ pub struct GlyphInstance {
     /// SDF distance range in atlas pixels (`px_range`).
     pub px_range: f32,
     pub clip_id: u32,
-    pub _pad: u32,
+    /// `0` samples the SDF `R8` atlas. Bit 0 (`GLYPH_FLAG_COLOR`) samples the
+    /// premultiplied `RGBA8` emoji atlas instead; bits 8.. select its page.
+    pub flags: u32,
 }
 
 /// 64-byte instanced textured sprite quad (images, avatars, thumbnails, SDF icons).
@@ -410,7 +412,7 @@ impl ClipRect {
 /// the other half of the same contract. Additive kinds/fields still bump it:
 /// a host built against the old struct must fail loudly rather than read the
 /// wrong stride.
-pub const SOFUU_DRAW_ABI_VERSION: u32 = 1;
+pub const SOFUU_DRAW_ABI_VERSION: u32 = 2;
 
 /// Pipeline kind identifier for ordered GPU command batches (`DrawCmd::kind`).
 pub const DRAW_KIND_QUAD: u32 = 0;
@@ -448,6 +450,30 @@ pub struct FrameUniforms {
     /// Elapsed animation time in seconds (optional shader effects).
     pub time_sec: f32,
     pub _pad: [f32; 2],
+}
+
+#[inline]
+fn finite(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
+/// Buffer lengths captured before emitting a subtree.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawListMark {
+    pub quads: usize,
+    pub ribbons: usize,
+    pub strokes: usize,
+    pub glyphs: usize,
+    pub sprites: usize,
+    pub effects: usize,
+    pub particles: usize,
+    pub backdrops: usize,
+    pub clips: usize,
+    pub cmds: usize,
 }
 
 /// Flat GPU command buffer emitted by `UiEngine` and uploaded directly to vertex/instance buffers.
@@ -520,6 +546,12 @@ impl DrawList {
 
     /// Push a clip rectangle intersected with the active clip, returning its `clip_id`.
     pub fn push_clip(&mut self, rect: ClipRect) -> u32 {
+        let rect = ClipRect::new(
+            finite(rect.x, 0.0),
+            finite(rect.y, 0.0),
+            finite(rect.w, 0.0),
+            finite(rect.h, 0.0),
+        );
         let intersected = self.current_clip().intersect(rect);
         let id = self.clips.len() as u32;
         self.clips.push(intersected);
@@ -532,6 +564,23 @@ impl DrawList {
         if self.clip_stack.len() > 1 {
             self.clip_stack.pop();
         }
+    }
+
+    /// Current nesting depth of the manual clip stack (`1` = root only).
+    #[inline]
+    pub fn clip_depth(&self) -> usize {
+        self.clip_stack.len()
+    }
+
+    /// Debug-only balance check used after a full compile.
+    #[inline]
+    pub fn assert_clip_balanced(&self) {
+        debug_assert_eq!(
+            self.clip_stack.len(),
+            1,
+            "unbalanced clip stack: {} entries left after paint",
+            self.clip_stack.len()
+        );
     }
 
     #[inline]
@@ -706,6 +755,225 @@ impl DrawList {
         }
     }
 
+    /// Snapshot of every buffer length; the cheap start marker for extracting
+    /// a subtree's emitted primitives into a reusable local [`DrawList`].
+    pub fn mark(&self) -> DrawListMark {
+        DrawListMark {
+            quads: self.quads.len(),
+            ribbons: self.ribbons.len(),
+            strokes: self.strokes.len(),
+            glyphs: self.glyphs.len(),
+            sprites: self.sprites.len(),
+            effects: self.effects.len(),
+            particles: self.particles.len(),
+            backdrops: self.backdrops.len(),
+            clips: self.clips.len(),
+            cmds: self.cmds.len(),
+        }
+    }
+
+    /// Extract everything emitted since `mark` as a self-contained local list.
+    ///
+    /// `clips[0]` is the clip that was active at `mark`; the replay path
+    /// intersects it with the destination's current clip. `None` means the
+    /// span is too large to be worth caching.
+    pub fn extract_since(&self, mark: DrawListMark) -> Option<DrawList> {
+        if self.cmds.len() <= mark.cmds || self.clips.len() < mark.clips {
+            return None;
+        }
+        let old = [
+            mark.quads,
+            mark.ribbons,
+            mark.strokes,
+            mark.glyphs,
+            mark.sprites,
+            mark.effects,
+            mark.particles,
+            mark.backdrops,
+        ];
+        let captures = [
+            self.quads.len() - mark.quads,
+            self.ribbons.len() - mark.ribbons,
+            self.strokes.len() - mark.strokes,
+            self.glyphs.len() - mark.glyphs,
+            self.sprites.len() - mark.sprites,
+            self.effects.len() - mark.effects,
+            self.particles.len() - mark.particles,
+            self.backdrops.len() - mark.backdrops,
+        ];
+        if captures.iter().sum::<usize>() > 8_192 {
+            return None;
+        }
+        let mut clips = Vec::with_capacity(self.clips.len() - mark.clips + 1);
+        clips.push(*self.clips.get(mark.clips.saturating_sub(1)).unwrap_or(&ClipRect::new(0.0, 0.0, 0.0, 0.0)));
+        clips.extend(self.clips.iter().skip(mark.clips).copied());
+        let map_clip = |id: u32| -> u32 {
+            let base = mark.clips as u32;
+            if id < base {
+                0
+            } else {
+                id - base + 1
+            }
+        };
+        let mut out = DrawList {
+            quads: self.quads[mark.quads..].to_vec(),
+            ribbons: self.ribbons[mark.ribbons..].to_vec(),
+            strokes: self.strokes[mark.strokes..].to_vec(),
+            glyphs: self.glyphs[mark.glyphs..].to_vec(),
+            sprites: self.sprites[mark.sprites..].to_vec(),
+            effects: self.effects[mark.effects..].to_vec(),
+            particles: self.particles[mark.particles..].to_vec(),
+            backdrops: self.backdrops[mark.backdrops..].to_vec(),
+            cmds: Vec::new(),
+            clips,
+            clip_stack: vec![0],
+            needs_next_frame: false,
+            next_wake_s: None,
+        };
+        for q in &mut out.quads {
+            q.clip_id = map_clip(q.clip_id);
+        }
+        for r in &mut out.ribbons {
+            r.clip_id = map_clip(r.clip_id);
+        }
+        for st in &mut out.strokes {
+            st.clip_id = map_clip(st.clip_id);
+        }
+        for g in &mut out.glyphs {
+            g.clip_id = map_clip(g.clip_id);
+        }
+        for sp in &mut out.sprites {
+            sp.clip_id = map_clip(sp.clip_id);
+        }
+        for e in &mut out.effects {
+            let kind = e.kind_and_clip & 0xffff;
+            e.kind_and_clip = kind | (map_clip(e.kind_and_clip >> 16) << 16);
+        }
+        for p in &mut out.particles {
+            let shape = p.shape_clip & 0xf;
+            p.shape_clip = shape | (map_clip(p.shape_clip >> 4) << 4);
+        }
+        for b in &mut out.backdrops {
+            b.clip_id = map_clip(b.clip_id);
+        }
+        // Split a command that started before the mark (batches merge across
+        // sibling boundaries); only the captured tail belongs to this span.
+        for cmd in self.cmds.iter().skip(mark.cmds.saturating_sub(1)) {
+            let base = old.get(cmd.kind as usize).copied().unwrap_or(0) as u32;
+            let end = cmd.start + cmd.count;
+            if end <= base {
+                continue;
+            }
+            let start = cmd.start.max(base);
+            out.cmds.push(DrawCmd {
+                kind: cmd.kind,
+                start: start - base,
+                count: end - start,
+                _pad: 0,
+            });
+        }
+        if out.cmds.is_empty() {
+            return None;
+        }
+        Some(out)
+    }
+
+    /// Replay a cached local list at `(dx, dy)` inside the caller's current clip.
+    ///
+    /// Unlike [`Self::append`], this preserves the destination clip stack and
+    /// translates every primitive and node-owned clip; clip id `0` in `other`
+    /// (its ancestor clip at capture time) maps to the caller's current clip.
+    pub fn append_cached(&mut self, other: &DrawList, dx: f32, dy: f32) {
+        if other.cmds.is_empty() {
+            return;
+        }
+        let outer = self.current_clip_id();
+        let stack_before = self.clip_stack.len();
+        let mut clip_map = Vec::with_capacity(other.clips.len());
+        clip_map.push(outer);
+        for clip in other.clips.iter().skip(1) {
+            let translated = ClipRect::new(clip.x + dx, clip.y + dy, clip.w, clip.h);
+            clip_map.push(self.push_clip(translated));
+        }
+        self.clip_stack.truncate(stack_before);
+        let map_clip = |id: u32| clip_map.get(id as usize).copied().unwrap_or(outer);
+        let bases = [
+            self.quads.len() as u32,
+            self.ribbons.len() as u32,
+            self.strokes.len() as u32,
+            self.glyphs.len() as u32,
+            self.sprites.len() as u32,
+            self.effects.len() as u32,
+            self.particles.len() as u32,
+            self.backdrops.len() as u32,
+        ];
+        self.quads.extend(other.quads.iter().cloned().map(|mut q| {
+            q.rect[0] += dx;
+            q.rect[1] += dy;
+            q.clip_id = map_clip(q.clip_id);
+            q
+        }));
+        self.ribbons.extend(other.ribbons.iter().cloned().map(|mut r| {
+            r.x0 += dx;
+            r.x1 += dx;
+            r.y0_top += dy;
+            r.y0_bot += dy;
+            r.y1_top += dy;
+            r.y1_bot += dy;
+            r.clip_id = map_clip(r.clip_id);
+            r
+        }));
+        self.strokes.extend(other.strokes.iter().cloned().map(|mut s| {
+            s.p0[0] += dx;
+            s.p0[1] += dy;
+            s.p1[0] += dx;
+            s.p1[1] += dy;
+            s.clip_id = map_clip(s.clip_id);
+            s
+        }));
+        self.glyphs.extend(other.glyphs.iter().cloned().map(|mut g| {
+            g.pos[0] += dx;
+            g.pos[1] += dy;
+            g.clip_id = map_clip(g.clip_id);
+            g
+        }));
+        self.sprites.extend(other.sprites.iter().cloned().map(|mut s| {
+            s.rect[0] += dx;
+            s.rect[1] += dy;
+            s.clip_id = map_clip(s.clip_id);
+            s
+        }));
+        self.effects.extend(other.effects.iter().cloned().map(|mut e| {
+            e.rect[0] += dx;
+            e.rect[1] += dy;
+            let kind = e.kind_and_clip & 0xffff;
+            e.kind_and_clip = kind | (map_clip(e.kind_and_clip >> 16) << 16);
+            e
+        }));
+        self.particles.extend(other.particles.iter().cloned().map(|mut p| {
+            p.pos[0] += dx;
+            p.pos[1] += dy;
+            let shape = p.shape_clip & 0xf;
+            p.shape_clip = shape | (map_clip(p.shape_clip >> 4) << 4);
+            p
+        }));
+        self.backdrops.extend(other.backdrops.iter().cloned().map(|mut b| {
+            b.rect[0] += dx;
+            b.rect[1] += dy;
+            b.clip_id = map_clip(b.clip_id);
+            b
+        }));
+        for cmd in &other.cmds {
+            let base = bases.get(cmd.kind as usize).copied().unwrap_or(0);
+            self.cmds.push(DrawCmd {
+                kind: cmd.kind,
+                start: cmd.start + base,
+                count: cmd.count,
+                _pad: 0,
+            });
+        }
+    }
+
     /// Merge a contiguous run of one pipeline into the previous command when
     /// painter order allows it, avoiding one `DrawCmd` per glyph/sprite.
     #[inline]
@@ -808,7 +1076,7 @@ mod tests {
     fn draw_abi_layout_is_pinned() {
         use std::mem::{align_of, size_of};
 
-        assert_eq!(SOFUU_DRAW_ABI_VERSION, 1, "bump the shaders with the ABI");
+        assert_eq!(SOFUU_DRAW_ABI_VERSION, 2, "bump the shaders with the ABI");
         assert_eq!(size_of::<FrameUniforms>(), 32);
         assert_eq!(size_of::<ClipRect>(), 16);
         assert_eq!(size_of::<DrawCmd>(), 16);

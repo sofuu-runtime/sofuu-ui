@@ -45,6 +45,13 @@ pub enum InputEvent {
     Paste {
         text: String,
     },
+    /// IME composition update (`markedText` / Android `setComposingText`).
+    /// `cursor` is a byte offset inside `text`; empty `text` ends composition.
+    Preedit {
+        text: String,
+        #[serde(default)]
+        cursor: usize,
+    },
     /// Hardware/system Back button or gesture.
     Back,
     Resize {
@@ -579,6 +586,12 @@ pub struct InteractionState {
     pub caret_visible: bool,
     /// Per-field undo/redo stacks, keyed by focus key (`input::<id>`).
     pub histories: HashMap<String, EditHistory>,
+    /// Active IME composition text + cursor byte offset.
+    pub preedit: Option<(String, usize)>,
+    /// Caret rect `[x, y, w, h]` from the last paint of the focused editable.
+    /// Native IME candidate windows anchor to this; `None` when no editable
+    /// owns the caret.
+    pub caret_rect: Option<[f32; 4]>,
     /// Most recent tap, used to detect double/triple clicks.
     pub tap: Option<TapRecord>,
     /// Edge behaviour when a scroll container hits its bound.
@@ -642,6 +655,8 @@ impl Default for InteractionState {
             scroll_physics: ScrollPhysics::default(),
             drag: None,
             nav_swipe: None,
+            preedit: None,
+            caret_rect: None,
         }
     }
 }

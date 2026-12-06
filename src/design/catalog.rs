@@ -226,6 +226,7 @@ fn core_entries() -> Vec<(
         NodeKind::Button {
             label: "Button".to_string(),
             tone: Tone::Neutral,
+            disabled: false,
         },
     );
     let text_node = text("core-text", "Text", 14.0);
@@ -379,7 +380,7 @@ fn core_entries() -> Vec<(
                 Node::new(
                     "core-stack-bg",
                     NodeKind::Surface {
-                        style: BoxStyle::flat(0xFFE0E0E0),
+                        style: BoxStyle::flat(crate::theme::Theme::light().surface_2),
                         interactive: false,
                         child: None,
                     },

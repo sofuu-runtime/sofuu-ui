@@ -370,6 +370,7 @@ pub fn button_toned(id: impl Into<String>, label: impl Into<String>, tone: Tone)
         NodeKind::Button {
             label: label.into(),
             tone,
+            disabled: false,
         },
     )
 }
