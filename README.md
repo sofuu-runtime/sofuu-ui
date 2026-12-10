@@ -50,6 +50,8 @@ Tier-2 widgets built entirely in Rust from the primitives above:
 - `Checkbox`, `Radio`, `Select`, `Slider`, `RangeSlider`, `Progress`, `Spinner`
 - `Skeleton` (shimmer effect attached in Rust)
 
+Optional Wave R2 AI/desktop widgets (`src/kit/r2.rs`, enabled via `--features kit-r2-ai-desktop`) add **119** components (`72` R1 + `119` R2 = `191` registered components; default `kit-r1` remains `72`).
+
 Each builder validates its props (`E_KIT_PROPS`), clamps non-finite numbers, and returns the child ids that need a JS callback (`handles`).
 
 ---

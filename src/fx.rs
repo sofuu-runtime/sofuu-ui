@@ -818,7 +818,7 @@ impl FxEngine {
             target,
             kind,
             origin,
-            count: count.max(1).min(512),
+            count: count.clamp(1, 512),
             seed: if seed == 0 { 1 } else { seed },
             age: 0.0,
         });
@@ -891,7 +891,11 @@ impl FxEngine {
 
     /// Advance timelines, ripples, particles and pending bursts.
     pub fn step(&mut self, dt: f32) {
-        let dt = if dt.is_finite() { dt.clamp(0.0, 0.05) } else { 0.0 };
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, 0.05)
+        } else {
+            0.0
+        };
         self.time = (self.time + dt).rem_euclid(86_400.0);
 
         for m in self.motions.values_mut() {
@@ -1360,6 +1364,7 @@ impl FxEngine {
     }
 
     /// Append effect quads for one node.
+    #[allow(clippy::too_many_arguments)]
     pub fn emit_effects(
         &mut self,
         node_id: &str,
@@ -1651,6 +1656,7 @@ impl FxEngine {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn effect(
     kind: u16,
     rect: ComputedRect,
@@ -2169,12 +2175,14 @@ mod audit_compat_tests {
             y: rect.y + 12.0,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = hits;
         let events = engine.handle_input(crate::hit_test::InputEvent::PointerUp {
             x: rect.x + 12.0,
             y: rect.y + 12.0,
             button: 0,
+            pointer_id: 0,
         });
         assert!(events
             .iter()
@@ -2232,12 +2240,14 @@ mod audit_compat_tests {
             y: rect.y + 12.0,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         let _ = engine.handle_input(crate::hit_test::InputEvent::PointerUp {
             x: rect.x + 12.0,
             y: rect.y + 12.0,
             button: 0,
+            pointer_id: 0,
         });
 
         let mut frames = 0;
@@ -2387,5 +2397,4 @@ mod authoring_tests {
         engine.step(f32::NAN);
         assert!(engine.time().is_finite());
     }
-
 }

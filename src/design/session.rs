@@ -241,8 +241,10 @@ impl DesignSession {
     }
 
     pub fn empty(device_id: impl Into<String>) -> Self {
-        let mut doc = DesignDoc::default();
-        doc.version = DESIGN_VERSION;
+        let doc = DesignDoc {
+            version: DESIGN_VERSION,
+            ..DesignDoc::default()
+        };
         Self {
             last_saved: None,
             saved_doc: DesignDoc::default(),
@@ -339,7 +341,7 @@ impl DesignSession {
         if !self.writable {
             return Err("design document uses a newer schema; open read-only".to_string());
         }
-        super::doc::prune_device(&mut self.device_mut());
+        super::doc::prune_device(self.device_mut());
         let Some(path) = self.doc_path.clone() else {
             return Err("design document has no path (use --design-doc)".to_string());
         };
@@ -915,10 +917,8 @@ impl DesignSession {
         let key = self.next_instance_key();
         let device = self.device_mut();
         let _ = device;
-        let index = index.unwrap_or_else(|| {
-            // Append by default; projection clamps to the resolved parent.
-            9999
-        });
+        // Append by default; projection clamps to the resolved parent.
+        let index = index.unwrap_or(9999);
         self.device_mut().instances.push(Instance {
             key: key.clone(),
             parent,
@@ -2015,7 +2015,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("app.design.json");
-        let mut doc = DesignDoc::default();
+        let doc = DesignDoc::default();
         doc.save_atomic(&path).unwrap();
         let mut session = DesignSession::loaded(doc, path.clone(), "phone", true);
         session.set_autosave(false);

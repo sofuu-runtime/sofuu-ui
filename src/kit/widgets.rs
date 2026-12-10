@@ -181,6 +181,10 @@ fn pressable_node(id: impl Into<String>, child: Node, disabled: bool, hit_slop: 
     )
 }
 
+// Legacy flat-widget helpers. The live dispatch table uses the split
+// `kit::{feedback,navigation,overlays}` modules; keep these until R3 removes
+// the duplicate catalog entries.
+#[allow(dead_code)]
 fn overlay_node(
     id: impl Into<String>,
     child: Node,
@@ -343,15 +347,10 @@ fn list_tile(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let leading = if let Some(n) = p.node("leading")? {
         Some(n)
-    } else if let Some(icon) = p.str("icon").filter(|s| !s.is_empty()) {
-        Some(icon_node(
-            format!("{id}_icon"),
-            icon,
-            20.0,
-            p.color("iconColor"),
-        ))
     } else {
-        None
+        p.str("icon")
+            .filter(|s| !s.is_empty())
+            .map(|icon| icon_node(format!("{id}_icon"), icon, 20.0, p.color("iconColor")))
     };
     let mut lines = vec![label(
         format!("{id}_title"),
@@ -416,6 +415,7 @@ fn list_tile(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     ))
 }
 
+#[allow(dead_code)]
 fn badge(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let name = p.str("tone").unwrap_or("neutral");
@@ -561,6 +561,7 @@ fn avatar(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     Ok(KitOutput::new(node))
 }
 
+#[allow(dead_code)]
 fn dialog(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let actions = p.array("actions");
@@ -634,6 +635,7 @@ fn dialog(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     Ok(KitOutput::with_handles(n, handles))
 }
 
+#[allow(dead_code)]
 fn toast(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let name = p.str("tone").unwrap_or("neutral");
@@ -674,6 +676,7 @@ fn toast(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     Ok(KitOutput::new(n))
 }
 
+#[allow(dead_code)]
 fn sheet(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let mut kids = vec![stack_node(
@@ -794,6 +797,7 @@ fn accordion(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     Ok(KitOutput::with_handles(node, handles))
 }
 
+#[allow(dead_code)]
 fn bottom_nav(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let items = p.array("items");
@@ -890,6 +894,7 @@ fn bottom_nav(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     Ok(KitOutput::with_handles(node, handles))
 }
 
+#[allow(dead_code)]
 fn sidebar(p: &Props, theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let items = p.array("items");
@@ -1222,6 +1227,7 @@ fn select(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     ))
 }
 
+#[allow(dead_code)]
 fn skeleton(p: &Props, _theme: ThemeMode) -> KitResult<KitOutput> {
     let id = require_id(p)?;
     let bg = p.color("bg").unwrap_or_else(|| style::tone("neutral", 34));
@@ -1620,6 +1626,245 @@ pub fn build(widget: &str, props: &Value, theme: ThemeMode) -> KitResult<KitOutp
         "cluster" => crate::kit::layout::cluster(&p, &t),
         "split_pane" => crate::kit::layout::split_pane(&p, &t),
         "sticky_header" => crate::kit::layout::sticky_header(&p, &t),
+        // ── kit-r2-ai-desktop ──────────────────────────────────────────
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tag_input" => crate::kit::r2::tag_input(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "color_picker" => crate::kit::r2::color_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "time_picker" => crate::kit::r2::time_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "date_picker" => crate::kit::r2::date_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "autocomplete" => crate::kit::r2::autocomplete(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "combobox" => crate::kit::r2::combobox(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "inline_edit" => crate::kit::r2::inline_edit(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "fieldset" => crate::kit::r2::fieldset(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "masked_input" => crate::kit::r2::masked_input(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "form" => crate::kit::r2::form(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "transfer" => crate::kit::r2::transfer(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "cascader" => crate::kit::r2::cascader(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "stepper_field" => crate::kit::r2::stepper_field(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "filter_group" => crate::kit::r2::filter_group(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "currency_field" => crate::kit::r2::currency_field(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "phone_field" => crate::kit::r2::phone_field(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "url_field" => crate::kit::r2::url_field(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "date_range_picker" => crate::kit::r2::date_range_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "autosave_field" => crate::kit::r2::autosave_field(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "multi_select" => crate::kit::r2::multi_select(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "icon_picker" => crate::kit::r2::icon_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "split_button" => crate::kit::r2::split_button(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "fab" => crate::kit::r2::fab(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tri_state_checkbox" => crate::kit::r2::tri_state_checkbox(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "link" => crate::kit::r2::link(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "copy_button" => crate::kit::r2::copy_button(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "skeleton_group" => crate::kit::r2::skeleton_group(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "popconfirm" => crate::kit::r2::popconfirm(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "inline_message" => crate::kit::r2::inline_message(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "rating_input" => crate::kit::r2::rating_input(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "file_list" => crate::kit::r2::file_list(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "center" => crate::kit::r2::center(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "cover" => crate::kit::r2::cover(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "log_viewer" => crate::kit::r2::log_viewer(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "terminal" => crate::kit::r2::terminal(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "json_viewer" => crate::kit::r2::json_viewer(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "comment" => crate::kit::r2::comment(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "markdown_view" => crate::kit::r2::markdown_view(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "suggestion_chips" => crate::kit::r2::suggestion_chips(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "citation_inspector" => crate::kit::r2::citation_inspector(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "agent_trace" => crate::kit::r2::agent_trace(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "budget_meter" => crate::kit::r2::budget_meter(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "model_picker" => crate::kit::r2::model_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "token_usage" => crate::kit::r2::token_usage(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "approval_card" => crate::kit::r2::approval_card(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "prompt_library" => crate::kit::r2::prompt_library(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "key_value_editor" => crate::kit::r2::key_value_editor(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "copy_field" => crate::kit::r2::copy_field(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "coachmark" => crate::kit::r2::coachmark(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "notification_center" => crate::kit::r2::notification_center(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "settings_list" => crate::kit::r2::settings_list(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "profile_card" => crate::kit::r2::profile_card(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "offline_banner" => crate::kit::r2::offline_banner(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "sync_status" => crate::kit::r2::sync_status(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "page_header" => crate::kit::r2::page_header(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "data_grid_toolbar" => crate::kit::r2::data_grid_toolbar(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "wizard" => crate::kit::r2::wizard(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "table_of_contents" => crate::kit::r2::table_of_contents(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "help_panel" => crate::kit::r2::help_panel(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "error_boundary" => crate::kit::r2::error_boundary(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "segmented_field" => crate::kit::r2::segmented_field(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "empty_search" => crate::kit::r2::empty_search(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "column_picker" => crate::kit::r2::column_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "chat_thread" => crate::kit::r2::chat_thread(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "approval_queue" => crate::kit::r2::approval_queue(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "diff_stat" => crate::kit::r2::diff_stat(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "chat_controls" => crate::kit::r2::chat_controls(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "table_footer" => crate::kit::r2::table_footer(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "code_header" => crate::kit::r2::code_header(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "action_sheet" => crate::kit::r2::action_sheet(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "metric_tile" => crate::kit::r2::metric_tile(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "emoji_picker" => crate::kit::r2::emoji_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "font_size_picker" => crate::kit::r2::font_size_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "country_picker" => crate::kit::r2::country_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "timezone_picker" => crate::kit::r2::timezone_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "avatar_picker" => crate::kit::r2::avatar_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "file_picker" => crate::kit::r2::file_picker(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "focus_ring" => crate::kit::r2::focus_ring(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "skip_link" => crate::kit::r2::skip_link(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "code_block" => crate::kit::r2::code_block(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "breadcrumb_overflow" => crate::kit::r2::breadcrumb_overflow(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "input_chip" => crate::kit::r2::input_chip(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "toggle_button" => crate::kit::r2::toggle_button(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "nav_rail" => crate::kit::r2::nav_rail(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tab_strip" => crate::kit::r2::tab_strip(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "meta_strip" => crate::kit::r2::meta_strip(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "avatar_label" => crate::kit::r2::avatar_label(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "kanban_card" => crate::kit::r2::kanban_card(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "kanban_column" => crate::kit::r2::kanban_column(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "heatmap_row" => crate::kit::r2::heatmap_row(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "progress_segments" => crate::kit::r2::progress_segments(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "diff_line" => crate::kit::r2::diff_line(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "signal_bars" => crate::kit::r2::signal_bars(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "sparkline" => crate::kit::r2::sparkline(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "gauge" => crate::kit::r2::gauge(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "bar_row" => crate::kit::r2::bar_row(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "legend_row" => crate::kit::r2::legend_row(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "sheet_header" => crate::kit::r2::sheet_header(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "dialog_footer" => crate::kit::r2::dialog_footer(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "prompt_editor" => crate::kit::r2::prompt_editor(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "context_badges" => crate::kit::r2::context_badges(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tool_result" => crate::kit::r2::tool_result(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "agent_plan" => crate::kit::r2::agent_plan(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "mention_input" => crate::kit::r2::mention_input(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "chat_attachment" => crate::kit::r2::chat_attachment(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "sort_header" => crate::kit::r2::sort_header(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "bulk_action_bar" => crate::kit::r2::bulk_action_bar(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "checkbox_card" => crate::kit::r2::checkbox_card(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "notice_bar" => crate::kit::r2::notice_bar(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "run_header" => crate::kit::r2::run_header(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "agent_team" => crate::kit::r2::agent_team(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "toggle_group" => crate::kit::r2::toggle_group(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tour_steps" => crate::kit::r2::tour_steps(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "command_item" => crate::kit::r2::command_item(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "kbd_combo" => crate::kit::r2::kbd_combo(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "timeline_scrubber" => crate::kit::r2::timeline_scrubber(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "rule_builder" => crate::kit::r2::rule_builder(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "clip_badge" => crate::kit::r2::clip_badge(&p, &t),
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "eval_score" => crate::kit::r2::eval_score(&p, &t),
 
         // ── Data display ───────────────────────────────────────────────
         "stat_row" => crate::kit::display::stat_row(&p, &t),
@@ -2167,8 +2412,74 @@ mod tests {
             "diff_block",
             "agent_status",
             "artifact",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "tag_input",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "color_picker",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "time_picker",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "date_picker",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "autocomplete",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "combobox",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "inline_edit",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "masked_input",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "form",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "transfer",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "cascader",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "stepper_field",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "filter_group",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "currency_field",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "phone_field",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "url_field",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "date_range_picker",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "autosave_field",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "multi_select",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "icon_picker",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "split_button",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "fab",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "tri_state_checkbox",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "link",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "copy_button",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "popconfirm",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "inline_message",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "rating_input",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "suggestion_chips",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "citation_inspector",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "profile_card",
+            #[cfg(feature = "kit-r2-ai-desktop")]
+            "chat_thread",
         ];
         let base = json!({
+            "messages": [{ "id": "m1", "role": "agent", "text": "hi", "actions": [{ "label": "Copy" }] }],
+            "suggestions": ["One", "Two"],
             "id": "w",
             "title": "Title", "subtitle": "Subtitle", "text": "Body", "body": "Body",
             "label": "Label", "value": "Value", "meta": "12:04",
@@ -2185,11 +2496,26 @@ mod tests {
         for name in names {
             let mut props = base.clone();
             props["id"] = json!(format!("w_{name}"));
-            if matches!(*name, "alert" | "status_bar" | "banner" | "toast") {
+            if matches!(
+                *name,
+                "alert" | "status_bar" | "banner" | "toast" | "inline_message"
+            ) {
                 props["action"] = json!("Action");
+            }
+            if *name == "color_picker" {
+                props["colors"] = json!(["#000000", "#ffffff"]);
             }
             if *name == "cluster" {
                 props["items"] = json!(["One", "Two"]);
+            }
+            if *name == "cascader" {
+                props["columns"] = json!([["One", "Two"]]);
+            }
+            if *name == "filter_group" {
+                props["options"] = json!(["One", "Two"]);
+            }
+            if *name == "icon_picker" {
+                props["max"] = json!(8);
             }
             let out = build(name, &props, ThemeMode::Dark)
                 .unwrap_or_else(|e| panic!("{name} failed: {e:?}"));
@@ -2255,6 +2581,160 @@ mod tests {
         "toast_stack",
         "toolbar",
         "tree",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tag_input",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "color_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "time_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "date_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "autocomplete",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "combobox",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "inline_edit",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "masked_input",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "form",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "transfer",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "cascader",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "stepper_field",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "filter_group",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "currency_field",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "phone_field",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "url_field",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "date_range_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "autosave_field",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "multi_select",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "icon_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "split_button",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "fab",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tri_state_checkbox",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "link",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "copy_button",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "popconfirm",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "inline_message",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "rating_input",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "suggestion_chips",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "citation_inspector",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "approval_card",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "key_value_editor",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "copy_field",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "coachmark",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "notification_center",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "settings_list",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "profile_card",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "offline_banner",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "sync_status",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "page_header",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "data_grid_toolbar",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "wizard",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "table_of_contents",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "error_boundary",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "segmented_field",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "empty_search",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "column_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "chat_thread",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "approval_queue",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "chat_controls",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "table_footer",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "code_header",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "action_sheet",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "emoji_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "font_size_picker",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "focus_ring",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "skip_link",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "code_block",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "breadcrumb_overflow",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "input_chip",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "toggle_button",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "nav_rail",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tab_strip",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "kanban_card",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "kanban_column",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "sheet_header",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "dialog_footer",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "prompt_editor",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "agent_plan",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "mention_input",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "sort_header",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "checkbox_card",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "run_header",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "tour_steps",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "command_item",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "rule_builder",
+        #[cfg(feature = "kit-r2-ai-desktop")]
+        "clip_badge",
     ];
 
     #[test]
@@ -2271,14 +2751,53 @@ mod tests {
                 ],
                 "actions": [{ "label": "OK" }],
                 "steps": ["First", "Second"],
-                "links": [{ "label": "Docs" }]
+                "links": [{ "label": "Docs" }],
+                "suggestions": ["One", "Two"]
             });
             props["id"] = json!(format!("w_{name}"));
-            if matches!(name, "alert" | "status_bar" | "banner" | "toast") {
+            if matches!(
+                name,
+                "alert" | "status_bar" | "banner" | "toast" | "inline_message"
+            ) {
                 props["action"] = json!("Action");
+            }
+            if name == "color_picker" {
+                props["colors"] = json!(["#000000", "#ffffff"]);
+            }
+            if name == "cascader" {
+                props["columns"] = json!([["One", "Two"]]);
+            }
+            if name == "filter_group" {
+                props["options"] = json!(["One", "Two"]);
+            }
+            if name == "profile_card" {
+                props["actions"] = json!(["Follow"]);
+            }
+            if name == "segmented_field" {
+                props["options"] = json!(["One", "Two"]);
+            }
+            if name == "column_picker" {
+                props["columns"] = json!(["One", "Two"]);
+            }
+            if name == "chat_thread" {
+                props["messages"] = json!([
+                    { "id": "m1", "role": "agent", "text": "hi", "actions": [{ "label": "Copy" }] }
+                ]);
+            }
+            if name == "approval_queue" {
+                props["requests"] = json!([{ "title": "Run", "args": ["cmd"] }]);
+            }
+            if name == "table_footer" {
+                props["total"] = json!(40);
+            }
+            if name == "emoji_picker" {
+                props["emojis"] = json!(["😀", "🎉"]);
             }
             if name == "cluster" {
                 props["items"] = json!(["One", "Two"]);
+            }
+            if name == "table_of_contents" {
+                props["headings"] = json!(["One", "Two"]);
             }
             props
         };

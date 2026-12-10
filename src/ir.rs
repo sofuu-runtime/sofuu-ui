@@ -710,11 +710,22 @@ impl Node {
         self.padding.right = clamp_finite_range(self.padding.right, 0.0, -100_000.0, 100_000.0);
         self.padding.bottom = clamp_finite_range(self.padding.bottom, 0.0, -100_000.0, 100_000.0);
         self.padding.left = clamp_finite_range(self.padding.left, 0.0, -100_000.0, 100_000.0);
-        self.design_offset[0] = clamp_finite_range(self.design_offset[0], 0.0, -1_000_000.0, 1_000_000.0);
-        self.design_offset[1] = clamp_finite_range(self.design_offset[1], 0.0, -1_000_000.0, 1_000_000.0);
-        self.layout.max_width = self.layout.max_width.map(|v| clamp_finite_range(v, 0.0, 0.0, 1_000_000.0));
-        self.layout.max_height = self.layout.max_height.map(|v| clamp_finite_range(v, 0.0, 0.0, 1_000_000.0));
-        self.layout.aspect_ratio = self.layout.aspect_ratio.map(|v| clamp_finite_range(v, 1.0, 0.001, 1_000.0));
+        self.design_offset[0] =
+            clamp_finite_range(self.design_offset[0], 0.0, -1_000_000.0, 1_000_000.0);
+        self.design_offset[1] =
+            clamp_finite_range(self.design_offset[1], 0.0, -1_000_000.0, 1_000_000.0);
+        self.layout.max_width = self
+            .layout
+            .max_width
+            .map(|v| clamp_finite_range(v, 0.0, 0.0, 1_000_000.0));
+        self.layout.max_height = self
+            .layout
+            .max_height
+            .map(|v| clamp_finite_range(v, 0.0, 0.0, 1_000_000.0));
+        self.layout.aspect_ratio = self
+            .layout
+            .aspect_ratio
+            .map(|v| clamp_finite_range(v, 1.0, 0.001, 1_000.0));
         self.layout.flex_shrink = clamp_finite_range(self.layout.flex_shrink, 1.0, 0.0, 1_000.0);
         if let Some(inset) = &mut self.layout.inset {
             inset.top = inset
@@ -797,8 +808,8 @@ impl Node {
             NodeKind::Tabs { items, .. } => items.clear(),
             NodeKind::NavStack { routes, .. } => routes.clear(),
             NodeKind::Disclosure { header, body, .. } => {
-                *header = Box::new(Node::new("__truncated_header__", NodeKind::Spacer));
-                *body = Box::new(Node::new("__truncated_body__", NodeKind::Spacer));
+                **header = Node::new("__truncated_header__", NodeKind::Spacer);
+                **body = Node::new("__truncated_body__", NodeKind::Spacer);
             }
             NodeKind::ListView(list) => list.items.clear(),
             _ => {}
@@ -1302,22 +1313,33 @@ fn truncate_text(s: &mut String, max: usize) {
 
 fn sanitize_kind(kind: &mut NodeKind) {
     match kind {
-        NodeKind::Text { content, size, weight, .. } => {
+        NodeKind::Text {
+            content,
+            size,
+            weight,
+            ..
+        } => {
             truncate_text(content, MAX_TEXT_BYTES);
             *size = clamp_finite_range(*size, 14.0, 1.0, 512.0);
             *weight = (*weight).clamp(100, 950);
         }
         NodeKind::RichText(data) => {
             data.size = clamp_finite_range(data.size, 14.0, 1.0, 512.0);
-            data.line_height = data.line_height.map(|v| clamp_finite_range(v, 14.0, 1.0, 1_024.0));
+            data.line_height = data
+                .line_height
+                .map(|v| clamp_finite_range(v, 14.0, 1.0, 1_024.0));
             data.spans.truncate(1_024);
             for span in &mut data.spans {
                 truncate_text(&mut span.text, MAX_TEXT_BYTES);
                 span.weight = span.weight.clamp(100, 950);
-                span.size = span.size.map(|v| clamp_finite_range(v, data.size, 1.0, 512.0));
+                span.size = span
+                    .size
+                    .map(|v| clamp_finite_range(v, data.size, 1.0, 512.0));
             }
         }
-        NodeKind::Input { value, placeholder, .. } => {
+        NodeKind::Input {
+            value, placeholder, ..
+        } => {
             truncate_text(value, MAX_TEXT_BYTES);
             truncate_text(placeholder, 16_384);
         }
@@ -1341,7 +1363,11 @@ fn sanitize_kind(kind: &mut NodeKind) {
                 truncate_text(o, 4_096);
             }
         }
-        NodeKind::Select { options, placeholder, .. } => {
+        NodeKind::Select {
+            options,
+            placeholder,
+            ..
+        } => {
             truncate_text(placeholder, 16_384);
             options.truncate(4_096);
             for o in options {
@@ -2849,7 +2875,13 @@ mod tests {
         assert_eq!(scene.root.padding.top, 0.0);
         assert!(matches!(scene.root.width, SizeSpec::Px(v) if v == 0.0));
         assert!(scene.root.layout.aspect_ratio.unwrap().is_finite());
-        let NodeKind::Text { content, size, weight, .. } = &scene.root.kind else {
+        let NodeKind::Text {
+            content,
+            size,
+            weight,
+            ..
+        } = &scene.root.kind
+        else {
             panic!("text");
         };
         assert!(content.len() <= MAX_TEXT_BYTES);
@@ -2930,5 +2962,4 @@ mod tests {
             delta_frac: f32::NAN,
         }));
     }
-
 }

@@ -103,10 +103,10 @@ impl SpringState {
         } else {
             SpringConfig::UI_DEFAULT.epsilon
         };
-        if (self.target - target).abs() > epsilon * 0.25 {
-            self.target = target;
-            self.settled = false;
-        } else if (self.value - target).abs() > epsilon || self.velocity.abs() > epsilon {
+        if (self.target - target).abs() > epsilon * 0.25
+            || (self.value - target).abs() > epsilon
+            || self.velocity.abs() > epsilon
+        {
             self.target = target;
             self.settled = false;
         }
@@ -126,7 +126,11 @@ impl SpringState {
             return false;
         }
         if !self.value.is_finite() || !self.target.is_finite() || !self.velocity.is_finite() {
-            self.snap(if self.target.is_finite() { self.target } else { 0.0 });
+            self.snap(if self.target.is_finite() {
+                self.target
+            } else {
+                0.0
+            });
             return false;
         }
         let cfg = cfg.sanitized();
@@ -316,5 +320,4 @@ mod tests {
         assert!(v.is_finite());
         assert!(!bank.step_all(f32::NAN));
     }
-
 }

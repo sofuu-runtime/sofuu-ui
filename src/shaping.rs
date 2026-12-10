@@ -80,15 +80,12 @@ pub fn visual_runs(text: &str) -> Vec<VisualRun> {
     let (levels, runs) = bidi.visual_runs(para, para.range.clone());
     let mut out = Vec::with_capacity(runs.len());
     for run in runs {
-        let level = levels
-            .get(run.start)
-            .copied()
-            .unwrap_or_else(|| {
-                    bidi.levels
-                        .get(run.start)
-                        .copied()
-                        .unwrap_or(unicode_bidi::Level::ltr())
-                });
+        let level = levels.get(run.start).copied().unwrap_or_else(|| {
+            bidi.levels
+                .get(run.start)
+                .copied()
+                .unwrap_or(unicode_bidi::Level::ltr())
+        });
         out.push(VisualRun {
             range: run.clone(),
             level: level.number(),
@@ -114,7 +111,7 @@ pub fn grapheme_boundaries(text: &str) -> Vec<usize> {
             out.push(idx);
         }
     }
-    if text.len() > 0 {
+    if !text.is_empty() {
         out.push(text.len());
     }
     out.dedup();
@@ -269,10 +266,7 @@ mod tests {
         assert!(runs.len() >= 2, "expected split runs, got {runs:?}");
         assert!(runs.iter().any(|r| r.rtl), "expected an RTL run: {runs:?}");
         // Every byte is covered exactly once, in visual order.
-        let mut covered: Vec<usize> = runs
-            .iter()
-            .flat_map(|r| r.range.clone())
-            .collect();
+        let mut covered: Vec<usize> = runs.iter().flat_map(|r| r.range.clone()).collect();
         covered.sort_unstable();
         assert_eq!(covered, (0..text.len()).collect::<Vec<_>>());
     }
@@ -286,7 +280,10 @@ mod tests {
         assert!(boundaries.contains(&family_start));
         assert!(boundaries.contains(&(family_start + family_len)));
         assert_eq!(grapheme_floor(text, family_start + 1), family_start);
-        assert_eq!(grapheme_ceil(text, family_start + 1), family_start + family_len);
+        assert_eq!(
+            grapheme_ceil(text, family_start + 1),
+            family_start + family_len
+        );
         assert_eq!(grapheme_prev(text, family_start + family_len), family_start);
         assert_eq!(grapheme_next(text, family_start), family_start + family_len);
     }

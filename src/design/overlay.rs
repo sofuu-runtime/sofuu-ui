@@ -141,7 +141,7 @@ fn draw_grid(ctx: &OverlayContext<'_>, dl: &mut DrawList) {
     let mut x = 0.0;
     let mut major_index = 0usize;
     while x <= w + 0.5 {
-        let color = if major_index % (major / step).round().max(1.0) as usize == 0 {
+        let color = if major_index.is_multiple_of((major / step).round().max(1.0) as usize) {
             major_color
         } else {
             minor_color
@@ -158,7 +158,7 @@ fn draw_grid(ctx: &OverlayContext<'_>, dl: &mut DrawList) {
     let mut y = 0.0;
     let mut major_index = 0usize;
     while y <= h + 0.5 {
-        let color = if major_index % (major / step).round().max(1.0) as usize == 0 {
+        let color = if major_index.is_multiple_of((major / step).round().max(1.0) as usize) {
             major_color
         } else {
             minor_color

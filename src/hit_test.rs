@@ -14,6 +14,9 @@ pub enum InputEvent {
     PointerMove {
         x: f32,
         y: f32,
+        /// Contact id; `0` is the mouse / single-touch pointer.
+        #[serde(default)]
+        pointer_id: u32,
     },
     PointerDown {
         x: f32,
@@ -22,11 +25,17 @@ pub enum InputEvent {
         /// Modifier bits (`MOD_SHIFT`, `MOD_CTRL`, ...) at press time.
         #[serde(default)]
         modifiers: u32,
+        /// Contact id; `0` is the mouse / single-touch pointer.
+        #[serde(default)]
+        pointer_id: u32,
     },
     PointerUp {
         x: f32,
         y: f32,
         button: u8,
+        /// Contact id; `0` is the mouse / single-touch pointer.
+        #[serde(default)]
+        pointer_id: u32,
     },
     Scroll {
         x: f32,
@@ -564,6 +573,10 @@ impl TextEditState {
 #[derive(Clone, Debug)]
 pub struct InteractionState {
     pub pointer: [f32; 2],
+    /// Up to `MAX_POINTERS` concurrent contacts (touch, pen, trackpad). Pointer
+    /// `0` is the primary mouse/touch pointer and drives the single-pointer
+    /// state machine; secondary contacts are tracked for pinch/pan recognizers.
+    pub pointers: PointerTracker,
     /// True between `PointerDown` and `PointerUp`; drives the live touch reticle.
     pub pointer_down: bool,
     pub hovered_key: Option<String>,
@@ -631,10 +644,141 @@ pub struct NavSwipe {
     pub progress: f32,
 }
 
+/// Maximum concurrent contacts tracked per surface (both hands, ten fingers).
+pub const MAX_POINTERS: usize = 10;
+
+/// One active contact. `button` is only meaningful for mouse/pen pointers; a
+/// touch contact always reports `0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerContact {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub button: u8,
+}
+
+/// Bounded fixed-array multi-touch tracker.
+///
+/// Hosts that only understand one pointer (X11 mouse, Win32 cursor, a legacy
+/// JNI shim) keep sending `pointer_id = 0`; Android `MotionEvent` and iOS
+/// `UITouch` forward their real ids. The array never allocates, so a stream of
+/// synthetic ids cannot grow memory.
+#[derive(Clone, Debug)]
+pub struct PointerTracker {
+    contacts: [Option<PointerContact>; MAX_POINTERS],
+    /// Lowest id currently down. Usually `0` for a mouse; on Android the first
+    /// finger of a gesture can carry a session id such as `4098`.
+    primary: Option<u32>,
+}
+
+impl Default for PointerTracker {
+    fn default() -> Self {
+        Self {
+            contacts: [None; MAX_POINTERS],
+            primary: None,
+        }
+    }
+}
+
+impl PointerTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register a press. Returns `false` when the id is new and every slot is
+    /// taken; the event is then dropped rather than evicting a live contact.
+    pub fn begin(&mut self, id: u32, x: f32, y: f32, button: u8) -> bool {
+        if let Some(contact) = self.get_mut(id) {
+            contact.x = x;
+            contact.y = y;
+            contact.button = button;
+            return true;
+        }
+        let Some(slot) = self.contacts.iter().position(|c| c.is_none()) else {
+            return false;
+        };
+        self.contacts[slot] = Some(PointerContact { id, x, y, button });
+        self.primary = match self.primary {
+            Some(current) if current <= id => Some(current),
+            _ => Some(id),
+        };
+        true
+    }
+
+    /// Move an active contact. A move for an unknown id is ignored: hosts
+    /// sometimes deliver a hover move before the first press.
+    pub fn move_to(&mut self, id: u32, x: f32, y: f32) -> bool {
+        match self.get_mut(id) {
+            Some(contact) => {
+                contact.x = x;
+                contact.y = y;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Release a contact, returning its last state.
+    pub fn end(&mut self, id: u32) -> Option<PointerContact> {
+        let slot = self
+            .contacts
+            .iter()
+            .position(|c| c.map(|c| c.id) == Some(id))?;
+        let contact = self.contacts[slot].take();
+        if self.primary == Some(id) {
+            self.primary = self.contacts.iter().flatten().map(|c| c.id).min();
+        }
+        contact
+    }
+
+    pub fn get(&self, id: u32) -> Option<PointerContact> {
+        self.contacts.iter().flatten().copied().find(|c| c.id == id)
+    }
+
+    fn get_mut(&mut self, id: u32) -> Option<&mut PointerContact> {
+        self.contacts.iter_mut().flatten().find(|c| c.id == id)
+    }
+
+    /// True when this contact owns the single-pointer interaction state.
+    /// Before the first press there is no primary, so pointer `0` (the mouse)
+    /// remains primary and hover keeps working.
+    pub fn is_primary(&self, id: u32) -> bool {
+        self.primary.map_or(id == 0, |p| p == id)
+    }
+
+    pub fn primary(&self) -> Option<PointerContact> {
+        self.primary.and_then(|id| self.get(id))
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.contacts.iter().flatten().count()
+    }
+
+    pub fn contacts(&self) -> impl Iterator<Item = PointerContact> + '_ {
+        self.contacts.iter().flatten().copied()
+    }
+
+    /// Distance between the two lowest-id contacts, for pinch recognizers.
+    pub fn pinch_distance(&self) -> Option<f32> {
+        let mut ids: Vec<u32> = self.contacts.iter().flatten().map(|c| c.id).collect();
+        ids.sort_unstable();
+        let a = self.get(*ids.first()?)?;
+        let b = self.get(*ids.get(1)?)?;
+        Some(((a.x - b.x).powi(2) + (a.y - b.y).powi(2)).sqrt())
+    }
+
+    /// Drop every contact (focus loss, surface recreation, app background).
+    pub fn clear(&mut self) {
+        self.contacts = [None; MAX_POINTERS];
+        self.primary = None;
+    }
+}
+
 impl Default for InteractionState {
     fn default() -> Self {
         Self {
             pointer: [0.0; 2],
+            pointers: PointerTracker::default(),
             pointer_down: false,
             hovered_key: None,
             pressed_key: None,
@@ -797,6 +941,85 @@ impl InteractionState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_tracker_tracks_up_to_ten_contacts_and_drops_overflow() {
+        let mut tracker = PointerTracker::new();
+        for id in 0..MAX_POINTERS as u32 {
+            assert!(tracker.begin(id, id as f32, id as f32 * 2.0, 0));
+        }
+        assert_eq!(tracker.active_count(), MAX_POINTERS);
+        assert!(!tracker.begin(99, 0.0, 0.0, 0), "11th contact is rejected");
+        assert_eq!(tracker.get(99), None);
+        assert!(tracker.move_to(4, 40.0, 80.0));
+        assert_eq!(tracker.get(4).unwrap().x, 40.0);
+        let released = tracker.end(4).unwrap();
+        assert_eq!(released.y, 80.0);
+        assert_eq!(tracker.active_count(), MAX_POINTERS - 1);
+        // A freed slot is reusable.
+        assert!(tracker.begin(99, 1.0, 2.0, 0));
+        assert!(tracker.get(99).is_some());
+    }
+
+    #[test]
+    fn pointer_tracker_primary_is_lowest_id_and_promotes_on_release() {
+        let mut tracker = PointerTracker::new();
+        assert!(tracker.is_primary(0), "mouse is primary before any press");
+        assert!(tracker.begin(7, 10.0, 10.0, 0));
+        assert!(tracker.is_primary(7));
+        assert!(!tracker.is_primary(0), "first contact owns the interaction");
+        assert!(tracker.begin(3, 20.0, 20.0, 0));
+        assert!(tracker.is_primary(3), "lowest id is primary");
+        assert!(!tracker.is_primary(7));
+        tracker.end(3);
+        assert!(tracker.is_primary(7), "surviving contact is promoted");
+        tracker.end(7);
+        assert!(tracker.is_primary(0), "no contacts falls back to the mouse");
+    }
+
+    #[test]
+    fn pointer_tracker_pinch_distance_reads_the_two_lowest_ids() {
+        let mut tracker = PointerTracker::new();
+        assert_eq!(tracker.pinch_distance(), None);
+        tracker.begin(9, 100.0, 0.0, 0);
+        assert_eq!(tracker.pinch_distance(), None, "one finger has no span");
+        tracker.begin(2, 0.0, 0.0, 0);
+        tracker.begin(5, 0.0, 100.0, 0);
+        // ids 2 and 5 are the two lowest after 9.
+        assert_eq!(tracker.pinch_distance(), Some(100.0));
+        tracker.move_to(2, 30.0, 40.0);
+        let span = tracker.pinch_distance().unwrap();
+        assert!((span - 67.082_04).abs() < 0.001, "span was {span}");
+        tracker.clear();
+        assert_eq!(tracker.active_count(), 0);
+        assert!(tracker.is_primary(0));
+    }
+
+    #[test]
+    fn pointer_events_default_pointer_id_to_zero_for_legacy_hosts() {
+        let move_ev: InputEvent =
+            serde_json::from_str(r#"{"type":"pointer_move","x":1.0,"y":2.0}"#).unwrap();
+        assert!(matches!(
+            move_ev,
+            InputEvent::PointerMove { pointer_id: 0, .. }
+        ));
+        let down: InputEvent = serde_json::from_str(
+            r#"{"type":"pointer_down","x":1.0,"y":2.0,"button":0,"pointer_id":7}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            down,
+            InputEvent::PointerDown { pointer_id: 7, .. }
+        ));
+        let round = serde_json::to_string(&InputEvent::PointerUp {
+            x: 0.0,
+            y: 0.0,
+            button: 0,
+            pointer_id: 3,
+        })
+        .unwrap();
+        assert!(round.contains("\"pointer_id\":3"), "{round}");
+    }
 
     #[test]
     fn overscroll_resists_per_platform_and_springs_home() {

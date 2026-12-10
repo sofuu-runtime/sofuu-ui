@@ -727,7 +727,9 @@ struct BackdropInstance {
     float4 radii;
     uint tint;
     uint rim;
-    float4 params;   // blur_radius, rim_width, grain, opacity
+    // Matches `sofuu_ui::BackdropRegion` (64 B): `params` starts at offset 40 (8-byte
+    // aligned, not 16-byte aligned), so keep it packed to avoid MSL inserting 8 B padding.
+    packed_float4 params;   // blur_radius, rim_width, grain, opacity
     uint clip_id;
     uint _pad;
 };
@@ -760,7 +762,7 @@ vertex BackdropOut backdrop_vert(
     out.radii = b.radii;
     out.tint = unpack_rgba8(b.tint);
     out.rim = unpack_rgba8(b.rim);
-    out.params = b.params;
+    out.params = float4(b.params);
     out.clip_id = b.clip_id;
     return out;
 }

@@ -392,7 +392,7 @@ pub fn rating(p: &Props, t: &Tokens) -> KitResult<KitOutput> {
     for i in 0..max {
         stars.push(icon(
             nid(&id, &format!("s{i}")),
-            if i < value { "star" } else { "star" },
+            "star",
             14.0,
             if i < value { t.text_1 } else { t.text_4 },
         ));
@@ -411,8 +411,8 @@ pub fn avatar_group(p: &Props, t: &Tokens) -> KitResult<KitOutput> {
     let shown = names
         .len()
         .min(p.get("max").and_then(Value::as_u64).unwrap_or(4) as usize);
-    for i in 0..shown {
-        let name = names[i].as_str().unwrap_or("?");
+    for (i, name) in names.iter().take(shown).enumerate() {
+        let name = name.as_str().unwrap_or("?");
         kids.push(avatar_plate(&nid(&id, &format!("a{i}")), name, size, t));
     }
     if names.len() > shown {

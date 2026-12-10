@@ -24,6 +24,7 @@ pub mod layout;
 pub mod navigation;
 pub mod overlays;
 pub mod props;
+pub mod r2;
 pub mod registry;
 pub mod style;
 pub mod tokens;

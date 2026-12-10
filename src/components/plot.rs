@@ -1697,6 +1697,7 @@ fn compute_pane_snap_x(
     None
 }
 
+#[allow(clippy::type_complexity)]
 fn compute_global_x_bounds(panes: &[PlotPane]) -> Option<(f64, f64, Vec<(f64, String)>)> {
     let mut x_min = f64::INFINITY;
     let mut x_max = f64::NEG_INFINITY;

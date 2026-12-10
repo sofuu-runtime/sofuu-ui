@@ -121,7 +121,7 @@ impl UiEngine {
             interaction: InteractionState::default(),
             fx: FxEngine::new(),
             icons: IconAtlas::builtin(),
-            images: ImageAtlas::new(crate::images::DEFAULT_MAX_VRAM_MB),
+            images: ImageAtlas::new(crate::images::configured_max_vram_mb()),
             safe_insets: Insets::ZERO,
             now_s: 0.0,
             viewport,
@@ -1325,12 +1325,11 @@ impl UiEngine {
                     // Esc priority: cancel an in-flight drag, then walk up the
                     // selection, then clear it when the root is reached.
                     let cancelled = session.cancel_drag();
-                    let mut moved = false;
-                    if !cancelled && session.primary().is_some() {
-                        moved = session.select_parent(&selectable);
-                        if !moved {
-                            session.deselect();
-                        }
+                    if !cancelled
+                        && session.primary().is_some()
+                        && !session.select_parent(&selectable)
+                    {
+                        session.deselect();
                     }
                     extras.insert("cancelled".to_string(), serde_json::json!(cancelled));
                     extras.insert("selected".to_string(), serde_json::json!(session.selected));
@@ -1382,7 +1381,7 @@ impl UiEngine {
                     })
                     .unwrap_or(false);
                 if corrected {
-                    changed = true;
+                    self.dirty = true;
                 }
             }
         }
@@ -1434,9 +1433,12 @@ impl UiEngine {
         Some((*slot, crate::design::key::child_count(parent_node)))
     }
 
-    fn design_input(&mut self, event: &InputEvent) -> Option<Vec<UIEvent>> {
+    fn design_input(&mut self, event: &InputEvent, pointer_primary: bool) -> Option<Vec<UIEvent>> {
         match event {
-            InputEvent::PointerMove { x, y } => {
+            InputEvent::PointerMove { x, y, .. } => {
+                if !pointer_primary {
+                    return Some(Vec::new());
+                }
                 self.interaction.pointer = [*x, *y];
                 let selectable = self.design_selectable.clone();
                 let parent_rect = self.design_parent_rect(&selectable);
@@ -1470,7 +1472,11 @@ impl UiEngine {
                 y,
                 button,
                 modifiers,
+                ..
             } => {
+                if !pointer_primary {
+                    return Some(Vec::new());
+                }
                 let _ = button;
                 let shift = modifiers & MOD_SHIFT != 0;
                 let selectable = self.design_selectable.clone();
@@ -2282,8 +2288,45 @@ impl UiEngine {
 
     pub fn handle_input(&mut self, event: InputEvent) -> Vec<UIEvent> {
         let mut out = Vec::new();
+        // Contacts update before design interception so both modes see the same
+        // multi-pointer set. Secondary contacts never drive the single-pointer
+        // state machine, but stay available to pinch/pan recognizers. The
+        // primary check is captured first: releasing pointer 0 promotes a
+        // surviving contact, and the release itself still belongs to pointer 0.
+        let pointer_primary = match &event {
+            InputEvent::PointerDown { pointer_id, .. }
+            | InputEvent::PointerMove { pointer_id, .. }
+            | InputEvent::PointerUp { pointer_id, .. } => {
+                self.interaction.pointers.is_primary(*pointer_id)
+            }
+            _ => true,
+        };
+        match &event {
+            InputEvent::PointerDown {
+                x,
+                y,
+                button,
+                pointer_id,
+                ..
+            } => {
+                self.interaction
+                    .pointers
+                    .begin(*pointer_id, *x, *y, *button);
+            }
+            InputEvent::PointerMove { x, y, pointer_id } => {
+                self.interaction.pointers.move_to(*pointer_id, *x, *y);
+            }
+            InputEvent::PointerUp {
+                x, y, pointer_id, ..
+            } => {
+                self.interaction.pointers.move_to(*pointer_id, *x, *y);
+                self.interaction.pointers.end(*pointer_id);
+            }
+            InputEvent::CloseRequested => self.interaction.pointers.clear(),
+            _ => {}
+        }
         if self.design_intercepts_input() {
-            if let Some(events) = self.design_input(&event) {
+            if let Some(events) = self.design_input(&event, pointer_primary) {
                 return events;
             }
         }
@@ -2296,7 +2339,10 @@ impl UiEngine {
                     self.dirty = true;
                 }
             }
-            InputEvent::PointerMove { x, y } => {
+            InputEvent::PointerMove { x, y, .. } => {
+                if !pointer_primary {
+                    return out;
+                }
                 self.interaction.pointer = [x, y];
                 if let Some(sid) = self.interaction.slider_drag.clone() {
                     if let Some(rect) = self.layout.get(&sid) {
@@ -2441,7 +2487,11 @@ impl UiEngine {
                 y,
                 button,
                 modifiers: _,
+                ..
             } => {
+                if !pointer_primary {
+                    return out;
+                }
                 self.interaction.pointer = [x, y];
                 if button == 0 {
                     self.interaction.pointer_down = true;
@@ -2606,7 +2656,10 @@ impl UiEngine {
                     }
                 }
             }
-            InputEvent::PointerUp { x, y, button } => {
+            InputEvent::PointerUp { x, y, button, .. } => {
+                if !pointer_primary {
+                    return out;
+                }
                 self.interaction.pointer = [x, y];
                 if button == 0 {
                     self.interaction.pointer_down = false;
@@ -3131,7 +3184,7 @@ impl UiEngine {
         dl.push_quad(QuadInstance {
             rect: [x - ring, y - ring, ring * 2.0, ring * 2.0],
             radii: [ring; 4],
-            color_top: 0xFFFFFF66, // ui-token: allow live touch reticle
+            color_top: 0xFFFFFF66,    // ui-token: allow live touch reticle
             color_bottom: 0xFFFFFF66, // ui-token: allow live touch reticle
             border_color: 0x00000055, // ui-token: allow live touch reticle
             params: [1.5, 0.0, 0.0, 1.0],
@@ -3141,7 +3194,7 @@ impl UiEngine {
         dl.push_quad(QuadInstance {
             rect: [x - dot, y - dot, dot * 2.0, dot * 2.0],
             radii: [dot; 4],
-            color_top: 0xFFFFFFCC, // ui-token: allow live touch reticle
+            color_top: 0xFFFFFFCC,    // ui-token: allow live touch reticle
             color_bottom: 0xFFFFFFCC, // ui-token: allow live touch reticle
             ..Default::default()
         });
@@ -3181,14 +3234,8 @@ impl UiEngine {
                     if self.paint_cache.len() >= 512 {
                         self.paint_cache.clear();
                     }
-                    self.paint_cache.insert(
-                        path_hash,
-                        PaintCacheEntry {
-                            key,
-                            rect,
-                            list,
-                        },
-                    );
+                    self.paint_cache
+                        .insert(path_hash, PaintCacheEntry { key, rect, list });
                     self.paint_cache_misses = self.paint_cache_misses.wrapping_add(1);
                 }
             }
@@ -3217,7 +3264,14 @@ impl UiEngine {
         )
     }
 
-    fn emit_node_inner(&mut self, node: &Node, path_hash: u64, ox: f32, oy: f32, dl: &mut DrawList) {
+    fn emit_node_inner(
+        &mut self,
+        node: &Node,
+        path_hash: u64,
+        ox: f32,
+        oy: f32,
+        dl: &mut DrawList,
+    ) {
         if !node.visible {
             return;
         }
@@ -4378,7 +4432,10 @@ fn collect_state_nodes(
                         if let Some(v) = kind.get(field) {
                             if secure && (field == "value" || field == "content") {
                                 let count = v.as_str().map(|s| s.chars().count()).unwrap_or(0);
-                                entry.insert(field.to_string(), serde_json::json!("•".repeat(count)));
+                                entry.insert(
+                                    field.to_string(),
+                                    serde_json::json!("•".repeat(count)),
+                                );
                             } else {
                                 entry.insert(field.to_string(), v.clone());
                             }
@@ -4905,11 +4962,13 @@ mod tests {
             y: 68.0,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let events = engine.handle_input(InputEvent::PointerUp {
             x: 700.0,
             y: 68.0,
             button: 0,
+            pointer_id: 0,
         });
         assert_eq!(
             events,
@@ -4937,6 +4996,72 @@ mod tests {
     }
 
     #[test]
+    fn secondary_pointer_is_tracked_without_stealing_the_primary_press() {
+        let mut engine = UiEngine::new(sample_scene(), [960.0, 640.0]);
+        let mut dl = DrawList::new();
+        engine.tick_and_compile(1.0 / 120.0, &mut dl);
+        let [x, y] = engine.hit_anchor("card_1").expect("card anchor");
+
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x,
+            y,
+            button: 0,
+            modifiers: 0,
+            pointer_id: 0,
+        });
+        assert!(engine.interaction.pointer_down);
+        // A phantom second finger release must not cancel the primary press.
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: x + 40.0,
+            y: y + 40.0,
+            button: 0,
+            pointer_id: 1,
+        });
+        assert!(engine.interaction.pointer_down);
+
+        // A real second contact is tracked, and its motion is isolated.
+        let _ = engine.handle_input(InputEvent::PointerDown {
+            x: 20.0,
+            y: 20.0,
+            button: 0,
+            modifiers: 0,
+            pointer_id: 1,
+        });
+        let _ = engine.handle_input(InputEvent::PointerMove {
+            x: 40.0,
+            y: 40.0,
+            pointer_id: 1,
+        });
+        assert_eq!(engine.interaction.pointers.active_count(), 2);
+        assert_eq!(engine.interaction.pointers.get(1).unwrap().x, 40.0);
+
+        let events = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
+        assert_eq!(
+            events,
+            vec![UIEvent::Click {
+                id: "card_1".into()
+            }]
+        );
+        assert_eq!(
+            engine.interaction.pointers.active_count(),
+            1,
+            "the second contact survives the primary release"
+        );
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x: 40.0,
+            y: 40.0,
+            button: 0,
+            pointer_id: 1,
+        });
+        assert_eq!(engine.interaction.pointers.active_count(), 0);
+    }
+
+    #[test]
     fn anchor_lookup_and_state_agree_with_a_tap_by_point() {
         let mut engine = UiEngine::new(sample_scene(), [960.0, 640.0]);
         let mut dl = DrawList::new();
@@ -4960,8 +5085,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let events = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let events = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert_eq!(
             events,
             vec![UIEvent::Click {
@@ -5182,7 +5313,11 @@ mod tests {
         assert!(st_narrow.compiled);
 
         // Hover near right edge of plot to test edge-clamped crosshair readout box.
-        let _ = engine.handle_input(InputEvent::PointerMove { x: 250.0, y: 300.0 });
+        let _ = engine.handle_input(InputEvent::PointerMove {
+            x: 250.0,
+            y: 300.0,
+            pointer_id: 0,
+        });
         let st_hover = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(st_hover.compiled);
 
@@ -5253,11 +5388,13 @@ mod tests {
             y: 18.0,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let events = engine.handle_input(InputEvent::PointerUp {
             x: 18.0,
             y: 18.0,
             button: 0,
+            pointer_id: 0,
         });
         assert_eq!(
             events,
@@ -5573,6 +5710,7 @@ mod tests {
         let _ = engine.handle_input(InputEvent::PointerMove {
             x: r0.x + r0.w * 0.5,
             y: r0.y + r0.h * 0.5,
+            pointer_id: 0,
         });
         assert_eq!(engine.interaction.hovered_key.as_deref(), Some("stat::dup"));
 
@@ -5580,6 +5718,7 @@ mod tests {
         let _ = engine.handle_input(InputEvent::PointerMove {
             x: r1.x + r1.w * 0.5,
             y: r1.y + r1.h * 0.5,
+            pointer_id: 0,
         });
         assert_eq!(engine.interaction.hovered_key.as_deref(), Some("btn::dup"));
     }
@@ -5624,6 +5763,7 @@ mod tests {
         let _ = engine.handle_input(InputEvent::PointerMove {
             x: rl.x + rl.w * 0.5,
             y: rl.y + rl.h * 0.5,
+            pointer_id: 0,
         });
         assert!(engine.interaction.plot_hover.contains_key("plot_left"));
         assert!(!engine.interaction.plot_hover.contains_key("plot_right"));
@@ -5679,11 +5819,13 @@ mod tests {
             y: hy,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let evs = engine.handle_input(InputEvent::PointerUp {
             x: hx,
             y: hy,
             button: 0,
+            pointer_id: 0,
         });
         assert!(matches!(
             evs.as_slice(),
@@ -5739,8 +5881,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let evs = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let evs = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert!(matches!(
             evs.as_slice(),
             [UIEvent::FeedItemClicked { id, item_id }] if id == "fd" && item_id == "i2"
@@ -5785,8 +5933,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let evs = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let evs = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert!(matches!(
             evs.as_slice(),
             [UIEvent::GraphNodeClicked { id, node_id }] if id == "g1" && node_id == "b"
@@ -5842,11 +5996,13 @@ mod tests {
             y: sy,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let sw_ev = engine.handle_input(InputEvent::PointerUp {
             x: sx,
             y: sy,
             button: 0,
+            pointer_id: 0,
         });
         assert!(matches!(
             sw_ev.as_slice(),
@@ -5862,11 +6018,13 @@ mod tests {
             y: iy,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = engine.handle_input(InputEvent::PointerUp {
             x: ix,
             y: iy,
             button: 0,
+            pointer_id: 0,
         });
         assert_eq!(
             engine.interaction.focused_key.as_deref(),
@@ -6002,8 +6160,14 @@ mod tests {
                 y,
                 button: 0,
                 modifiers: 0,
+                pointer_id: 0,
             });
-            engine.handle_input(InputEvent::PointerUp { x, y, button: 0 })
+            engine.handle_input(InputEvent::PointerUp {
+                x,
+                y,
+                button: 0,
+                pointer_id: 0,
+            })
         };
 
         let ev = click(&mut engine, "cb");
@@ -6033,11 +6197,13 @@ mod tests {
             y: oy,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let ev = engine.handle_input(InputEvent::PointerUp {
             x: ox,
             y: oy,
             button: 0,
+            pointer_id: 0,
         });
         assert!(matches!(
             ev.as_slice(),
@@ -6084,8 +6250,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let ev = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let ev = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert!(matches!(ev.as_slice(), [UIEvent::Click { id }] if id == "row"));
     }
 
@@ -6110,11 +6282,13 @@ mod tests {
             y: fy,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = engine.handle_input(InputEvent::PointerUp {
             x: fx,
             y: fy,
             button: 0,
+            pointer_id: 0,
         });
         assert_eq!(
             engine.interaction.focused_key.as_deref(),
@@ -6129,11 +6303,13 @@ mod tests {
             y: ky,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = engine.handle_input(InputEvent::PointerUp {
             x: kx,
             y: ky,
             button: 0,
+            pointer_id: 0,
         });
         assert_eq!(
             engine.interaction.focused_key.as_deref(),
@@ -6207,6 +6383,7 @@ mod tests {
             y: 120.0,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(
@@ -6218,6 +6395,7 @@ mod tests {
             x: 100.0,
             y: 120.0,
             button: 0,
+            pointer_id: 0,
         });
         let _ = engine.tick_and_compile(1.0 / 120.0, &mut dl);
         assert!(
@@ -6395,6 +6573,7 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         assert!(matches!(
             down.as_slice(),
@@ -6403,6 +6582,7 @@ mod tests {
         let moved = engine.handle_input(InputEvent::PointerMove {
             x: r.x + r.w * 0.8,
             y,
+            pointer_id: 0,
         });
         assert!(matches!(
             moved.as_slice(),
@@ -6412,6 +6592,7 @@ mod tests {
             x: r.x + r.w * 0.8,
             y,
             button: 0,
+            pointer_id: 0,
         });
         assert!(engine.interaction.slider_drag.is_none());
         if let Some(node) = engine.scene.root.find_mut("vol") {
@@ -6461,8 +6642,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let up = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let up = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert!(matches!(
             up.as_slice(),
             [UIEvent::ListItemClicked { id, index, item_id }]
@@ -6550,12 +6737,18 @@ mod tests {
             y: 300.0,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerMove { x: 260.0, y: 300.0 });
+        let _ = engine.handle_input(InputEvent::PointerMove {
+            x: 260.0,
+            y: 300.0,
+            pointer_id: 0,
+        });
         let events = engine.handle_input(InputEvent::PointerUp {
             x: 260.0,
             y: 300.0,
             button: 0,
+            pointer_id: 0,
         });
         assert!(matches!(
             events.as_slice(),
@@ -6606,8 +6799,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert_eq!(
             engine.interaction.focused_key.as_deref(),
             Some("textarea::note")
@@ -6812,11 +7011,13 @@ mod tests {
             y: ny,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = engine.handle_input(InputEvent::PointerUp {
             x: nx,
             y: ny,
             button: 0,
+            pointer_id: 0,
         });
         let typed = engine.handle_input(InputEvent::TextInput { text: "Ada".into() });
         assert!(matches!(typed.as_slice(), [UIEvent::TextChanged { id, .. }] if id == "name"));
@@ -6828,11 +7029,13 @@ mod tests {
             y: ty,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let _ = engine.handle_input(InputEvent::PointerUp {
             x: tx,
             y: ty,
             button: 0,
+            pointer_id: 0,
         });
         let _ = engine.handle_input(InputEvent::TextInput {
             text: "memo".into(),
@@ -6846,11 +7049,13 @@ mod tests {
             y: sy,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
         let toggled = engine.handle_input(InputEvent::PointerUp {
             x: sx,
             y: sy,
             button: 0,
+            pointer_id: 0,
         });
         assert!(matches!(
             toggled.as_slice(),
@@ -6864,12 +7069,18 @@ mod tests {
             y: vy,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerMove { x: vx, y: vy });
+        let _ = engine.handle_input(InputEvent::PointerMove {
+            x: vx,
+            y: vy,
+            pointer_id: 0,
+        });
         let _ = engine.handle_input(InputEvent::PointerUp {
             x: vx,
             y: vy,
             button: 0,
+            pointer_id: 0,
         });
 
         // Tab switch + nav push + scroll, via the public patch/input surface.
@@ -6973,8 +7184,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
     }
 
     fn type_text(engine: &mut UiEngine, text: &str) {
@@ -7052,8 +7269,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let events = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let events = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert_eq!(
             field_value(&engine, "q"),
             "",
@@ -7126,8 +7349,14 @@ mod tests {
                 y,
                 button: 0,
                 modifiers: 0,
+                pointer_id: 0,
             });
-            let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+            let _ = engine.handle_input(InputEvent::PointerUp {
+                x,
+                y,
+                button: 0,
+                pointer_id: 0,
+            });
         }
         let edit = engine.interaction.edit.clone().expect("caret installed");
         let value = field_value(&engine, "one");
@@ -7144,8 +7373,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         let edit = engine.interaction.edit.clone().expect("caret installed");
         assert_eq!(
             edit.anchor, edit.caret,
@@ -7161,11 +7396,13 @@ mod tests {
                 y: ty,
                 button: 0,
                 modifiers: 0,
+                pointer_id: 0,
             });
             let _ = engine.handle_input(InputEvent::PointerUp {
                 x: tx,
                 y: ty,
                 button: 0,
+                pointer_id: 0,
             });
         }
         let edit = engine.interaction.edit.clone().expect("caret installed");
@@ -7300,8 +7537,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         engine.tick_and_compile(1.0 / 60.0, &mut dl);
         assert!(engine.interaction.caret_visible, "a fresh caret is solid");
         let wake = engine.next_wake_ms().expect("blink deadline while focused");
@@ -7465,8 +7708,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert_eq!(engine.focused_keyboard_hint(), Some(KeyboardHint::Email));
 
         let tree = crate::a11y::scene_tree_json(&engine.scene, &engine.layout, &engine.interaction);
@@ -7479,8 +7728,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert_eq!(engine.focused_keyboard_hint(), Some(KeyboardHint::Password));
         let tree = crate::a11y::scene_tree_json(&engine.scene, &engine.layout, &engine.interaction);
         assert!(tree.contains("\"input_type\":\"password\""), "{tree}");
@@ -7526,8 +7781,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         engine.tick_and_compile(1.0 / 60.0, &mut dl);
 
         let rect = engine.focused_caret_rect().expect("focused caret rect");
@@ -7547,7 +7808,10 @@ mod tests {
             Some(("かな", 3))
         );
         let after = engine.focused_caret_rect().expect("composition caret");
-        assert!(after[0] > before, "caret must follow the composition cursor: {after:?}");
+        assert!(
+            after[0] > before,
+            "caret must follow the composition cursor: {after:?}"
+        );
         let tree = crate::a11y::scene_tree_json(&engine.scene, &engine.layout, &engine.interaction);
         assert!(tree.contains("\"preedit\":\"かな\""), "{tree}");
 
@@ -7606,7 +7870,8 @@ mod tests {
                 ],
             },
         );
-        let mut engine = UiEngine::new(Scene::new("secure", ThemeMode::Light, root), [360.0, 240.0]);
+        let mut engine =
+            UiEngine::new(Scene::new("secure", ThemeMode::Light, root), [360.0, 240.0]);
         let mut dl = DrawList::new();
         engine.tick_and_compile(1.0 / 60.0, &mut dl);
         let state = engine.state_json(true);
@@ -7867,8 +8132,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         let edit = engine.interaction.edit.clone().unwrap();
         assert_eq!((edit.anchor, edit.caret), (0, 0));
 
@@ -7983,8 +8254,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let _ = engine.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let _ = engine.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         // A11y masks the value, and the painted selection stays on screen.
         let tree = crate::a11y::scene_tree(&engine.scene, &engine.layout, &engine.interaction);
         let json = serde_json::to_string(&tree).unwrap();
@@ -8273,6 +8550,7 @@ mod tests {
             y: b[1] + 4.0,
             button: 0,
             modifiers: crate::hit_test::MOD_SHIFT,
+            pointer_id: 0,
         });
         let state = engine
             .design_command("state", &serde_json::json!({}))
@@ -8566,10 +8844,7 @@ mod tests {
             mode: ThemeMode::Light,
         }));
         assert_eq!(engine.theme.mode, ThemeMode::Light);
-        assert_eq!(
-            engine.theme.accent, accent,
-            "accent survives a theme patch"
-        );
+        assert_eq!(engine.theme.accent, accent, "accent survives a theme patch");
     }
 
     #[test]
@@ -8603,8 +8878,10 @@ mod tests {
             },
         )
         .with_padding(Insets::all(16.0));
-        let mut engine =
-            UiEngine::new(Scene::new("disabled", ThemeMode::Light, root), [240.0, 160.0]);
+        let mut engine = UiEngine::new(
+            Scene::new("disabled", ThemeMode::Light, root),
+            [240.0, 160.0],
+        );
         let mut dl = DrawList::new();
         engine.tick_and_compile(1.0 / 60.0, &mut dl);
 
@@ -8620,7 +8897,10 @@ mod tests {
         let hit_off = engine
             .interaction
             .hit_topmost_interactive(off.x + off.w * 0.5, off.y + off.h * 0.5);
-        assert!(hit_off.is_none(), "disabled button must not be hit-testable");
+        assert!(
+            hit_off.is_none(),
+            "disabled button must not be hit-testable"
+        );
         assert!(!dl.quads.is_empty(), "disabled button must still paint");
     }
 
@@ -8636,15 +8916,18 @@ mod tests {
                 scrollable: true,
                 interactive: false,
                 style: None,
-                children: vec![Node::new("t", NodeKind::Text {
-                    content: "streaming".into(),
-                    size: 14.0,
-                    color: None,
-                    mono: false,
-                    wrap: true,
-                    weight: 400,
-                    family: None,
-                })],
+                children: vec![Node::new(
+                    "t",
+                    NodeKind::Text {
+                        content: "streaming".into(),
+                        size: 14.0,
+                        color: None,
+                        mono: false,
+                        wrap: true,
+                        weight: 400,
+                        family: None,
+                    },
+                )],
             },
         );
         assert!(!paint_cacheable(&node));
@@ -8658,5 +8941,4 @@ mod tests {
         );
         assert!(!paint_cacheable(&tappable));
     }
-
 }

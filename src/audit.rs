@@ -402,11 +402,9 @@ impl<'a> Walker<'a> {
                 }
                 self.check_siblings(children, rect, false);
             }
-            NodeKind::Surface { child, .. } => {
-                if let Some(c) = child {
-                    let h = child_path_hash(path_hash, 0, &c.id);
-                    self.walk(c, h, Some((rect, ClipKind::Surface)), scroll_y);
-                }
+            NodeKind::Surface { child: Some(c), .. } => {
+                let h = child_path_hash(path_hash, 0, &c.id);
+                self.walk(c, h, Some((rect, ClipKind::Surface)), scroll_y);
             }
             NodeKind::Tabs { active, items } => {
                 if let Some(item) = items.get(*active) {
@@ -436,23 +434,17 @@ impl<'a> Walker<'a> {
                     self.walk(&route.child, h, Some((rect, ClipKind::Scroll)), scroll_y);
                 }
             }
-            NodeKind::SafeArea { child, .. } => {
-                if let Some(c) = child {
-                    let h = child_path_hash(path_hash, 0, &c.id);
-                    self.walk(c, h, Some((rect, ClipKind::Surface)), scroll_y);
-                }
+            NodeKind::SafeArea { child: Some(c), .. } => {
+                let h = child_path_hash(path_hash, 0, &c.id);
+                self.walk(c, h, Some((rect, ClipKind::Surface)), scroll_y);
             }
-            NodeKind::Overlay { child, .. } => {
-                if let Some(c) = child {
-                    let h = child_path_hash(path_hash, 0, &c.id);
-                    self.walk(c, h, Some((rect, ClipKind::Surface)), scroll_y);
-                }
+            NodeKind::Overlay { child: Some(c), .. } => {
+                let h = child_path_hash(path_hash, 0, &c.id);
+                self.walk(c, h, Some((rect, ClipKind::Surface)), scroll_y);
             }
-            NodeKind::Draggable { child, .. } => {
-                if let Some(c) = child {
-                    let h = child_path_hash(path_hash, 0, &c.id);
-                    self.walk(c, h, clip, scroll_y);
-                }
+            NodeKind::Draggable { child: Some(c), .. } => {
+                let h = child_path_hash(path_hash, 0, &c.id);
+                self.walk(c, h, clip, scroll_y);
             }
             _ => {}
         }

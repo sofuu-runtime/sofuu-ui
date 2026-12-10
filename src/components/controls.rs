@@ -256,7 +256,11 @@ pub fn emit_button(
     } else if hovered {
         // Neutral fills are one low-contrast step apart; use most of the
         // spring range so hover reads on light cards as well as dark ones.
-        if tone == Tone::Neutral { 0.8 } else { 0.55 }
+        if tone == Tone::Neutral {
+            0.8
+        } else {
+            0.55
+        }
     } else {
         0.0
     };
@@ -499,7 +503,6 @@ pub fn emit_switch(
 
 /// Interactive single-line monospace text input field with focus ring & live caret.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn emit_input(
     id: &str,
     value: &str,
@@ -614,8 +617,13 @@ pub fn emit_input(
         value
     };
     let caret_reserve = if focused { 4.0 } else { 0.0 };
-    let (shown_start, visible) =
-        tail_window(atlas, display, px, false, (inner_w - caret_reserve).max(4.0));
+    let (shown_start, visible) = tail_window(
+        atlas,
+        display,
+        px,
+        false,
+        (inner_w - caret_reserve).max(4.0),
+    );
     if display.is_empty() {
         let fitted_ph = fit_text(atlas, placeholder, px, false, inner_w);
         atlas.layout_dl(
@@ -819,16 +827,7 @@ fn emit_edit_affordances(
         let cursor = (*cursor).min(text.len());
         let (ix, _) = atlas.x_for_char_index(text, cursor, style, None, LineBreak::None);
         let (compose_w, _) = atlas.measure_styled(text, style);
-        atlas.layout_dl(
-            text,
-            origin_x + cx,
-            cy,
-            px,
-            focus_col,
-            false,
-            None,
-            dl,
-        );
+        atlas.layout_dl(text, origin_x + cx, cy, px, focus_col, false, None, dl);
         let ux = origin_x + cx;
         let uy = cy + line_h - 1.0;
         dl.push_quad(QuadInstance {
@@ -1290,6 +1289,7 @@ pub fn emit_progress(
 
 /// Stroke a circular arc as short chords. `from`/`span` are fractions of a turn,
 /// starting at 12 o'clock and sweeping clockwise.
+#[allow(clippy::too_many_arguments)]
 fn arc(dl: &mut DrawList, cx: f32, cy: f32, r: f32, width: f32, from: f32, span: f32, color: u32) {
     let span = span.clamp(0.0, 1.0);
     if span <= 0.0 || r <= 0.0 {

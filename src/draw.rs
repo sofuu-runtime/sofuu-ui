@@ -155,6 +155,7 @@ impl StrokeInstance {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     pub const fn dashed(
         p0: [f32; 2],
         p1: [f32; 2],
@@ -805,7 +806,12 @@ impl DrawList {
             return None;
         }
         let mut clips = Vec::with_capacity(self.clips.len() - mark.clips + 1);
-        clips.push(*self.clips.get(mark.clips.saturating_sub(1)).unwrap_or(&ClipRect::new(0.0, 0.0, 0.0, 0.0)));
+        clips.push(
+            *self
+                .clips
+                .get(mark.clips.saturating_sub(1))
+                .unwrap_or(&ClipRect::new(0.0, 0.0, 0.0, 0.0)),
+        );
         clips.extend(self.clips.iter().skip(mark.clips).copied());
         let map_clip = |id: u32| -> u32 {
             let base = mark.clips as u32;
@@ -913,56 +919,63 @@ impl DrawList {
             q.clip_id = map_clip(q.clip_id);
             q
         }));
-        self.ribbons.extend(other.ribbons.iter().cloned().map(|mut r| {
-            r.x0 += dx;
-            r.x1 += dx;
-            r.y0_top += dy;
-            r.y0_bot += dy;
-            r.y1_top += dy;
-            r.y1_bot += dy;
-            r.clip_id = map_clip(r.clip_id);
-            r
-        }));
-        self.strokes.extend(other.strokes.iter().cloned().map(|mut s| {
-            s.p0[0] += dx;
-            s.p0[1] += dy;
-            s.p1[0] += dx;
-            s.p1[1] += dy;
-            s.clip_id = map_clip(s.clip_id);
-            s
-        }));
-        self.glyphs.extend(other.glyphs.iter().cloned().map(|mut g| {
-            g.pos[0] += dx;
-            g.pos[1] += dy;
-            g.clip_id = map_clip(g.clip_id);
-            g
-        }));
-        self.sprites.extend(other.sprites.iter().cloned().map(|mut s| {
-            s.rect[0] += dx;
-            s.rect[1] += dy;
-            s.clip_id = map_clip(s.clip_id);
-            s
-        }));
-        self.effects.extend(other.effects.iter().cloned().map(|mut e| {
-            e.rect[0] += dx;
-            e.rect[1] += dy;
-            let kind = e.kind_and_clip & 0xffff;
-            e.kind_and_clip = kind | (map_clip(e.kind_and_clip >> 16) << 16);
-            e
-        }));
-        self.particles.extend(other.particles.iter().cloned().map(|mut p| {
-            p.pos[0] += dx;
-            p.pos[1] += dy;
-            let shape = p.shape_clip & 0xf;
-            p.shape_clip = shape | (map_clip(p.shape_clip >> 4) << 4);
-            p
-        }));
-        self.backdrops.extend(other.backdrops.iter().cloned().map(|mut b| {
-            b.rect[0] += dx;
-            b.rect[1] += dy;
-            b.clip_id = map_clip(b.clip_id);
-            b
-        }));
+        self.ribbons
+            .extend(other.ribbons.iter().cloned().map(|mut r| {
+                r.x0 += dx;
+                r.x1 += dx;
+                r.y0_top += dy;
+                r.y0_bot += dy;
+                r.y1_top += dy;
+                r.y1_bot += dy;
+                r.clip_id = map_clip(r.clip_id);
+                r
+            }));
+        self.strokes
+            .extend(other.strokes.iter().cloned().map(|mut s| {
+                s.p0[0] += dx;
+                s.p0[1] += dy;
+                s.p1[0] += dx;
+                s.p1[1] += dy;
+                s.clip_id = map_clip(s.clip_id);
+                s
+            }));
+        self.glyphs
+            .extend(other.glyphs.iter().cloned().map(|mut g| {
+                g.pos[0] += dx;
+                g.pos[1] += dy;
+                g.clip_id = map_clip(g.clip_id);
+                g
+            }));
+        self.sprites
+            .extend(other.sprites.iter().cloned().map(|mut s| {
+                s.rect[0] += dx;
+                s.rect[1] += dy;
+                s.clip_id = map_clip(s.clip_id);
+                s
+            }));
+        self.effects
+            .extend(other.effects.iter().cloned().map(|mut e| {
+                e.rect[0] += dx;
+                e.rect[1] += dy;
+                let kind = e.kind_and_clip & 0xffff;
+                e.kind_and_clip = kind | (map_clip(e.kind_and_clip >> 16) << 16);
+                e
+            }));
+        self.particles
+            .extend(other.particles.iter().cloned().map(|mut p| {
+                p.pos[0] += dx;
+                p.pos[1] += dy;
+                let shape = p.shape_clip & 0xf;
+                p.shape_clip = shape | (map_clip(p.shape_clip >> 4) << 4);
+                p
+            }));
+        self.backdrops
+            .extend(other.backdrops.iter().cloned().map(|mut b| {
+                b.rect[0] += dx;
+                b.rect[1] += dy;
+                b.clip_id = map_clip(b.clip_id);
+                b
+            }));
         for cmd in &other.cmds {
             let base = bases.get(cmd.kind as usize).copied().unwrap_or(0);
             self.cmds.push(DrawCmd {

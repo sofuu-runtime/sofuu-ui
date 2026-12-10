@@ -328,8 +328,8 @@ fn downscale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
     }
     for dy in 0..dh {
         let y0 = (dy as u64 * sh as u64 / dh as u64) as u32;
-        let y1 = (((dy + 1) as u64 * sh as u64 / dh as u64).max(y0 as u64 + 1)).min(sh as u64)
-            as u32;
+        let y1 =
+            (((dy + 1) as u64 * sh as u64 / dh as u64).max(y0 as u64 + 1)).min(sh as u64) as u32;
         for dx in 0..dw {
             let x0 = (dx as u64 * sw as u64 / dw as u64) as u32;
             let x1 = (((dx + 1) as u64 * sw as u64 / dw as u64).max(x0 as u64 + 1)).min(sw as u64)
@@ -351,7 +351,7 @@ fn downscale_rgba(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
             let o = ((dy * dw + dx) * 4) as usize;
             if count > 0 {
                 for c in 0..4 {
-                    out[o + c] = ((acc[c] / count) as u8).min(255);
+                    out[o + c] = (acc[c] / count) as u8;
                 }
             }
         }
@@ -384,6 +384,39 @@ pub fn is_emoji_scalar(ch: char) -> bool {
         || matches!(c, 0x231A | 0x231B | 0x23E9..=0x23FA | 0x25FD | 0x25FE)
 }
 
+/// True when `grapheme` is a multi-scalar emoji cluster (ZWJ sequence, flag pair,
+/// skin-tone modifier, keycap, or variation-selected emoji) that should be shaped
+/// as one colour ligature rather than component scalars.
+#[inline]
+pub fn is_emoji_ligature_cluster(grapheme: &str) -> bool {
+    let mut count = 0usize;
+    let mut has_emoji = false;
+    let mut has_zwj = false;
+    let mut flags = 0usize;
+    let mut has_mod_or_keycap = false;
+    for ch in grapheme.chars() {
+        count += 1;
+        let c = ch as u32;
+        if is_emoji_scalar(ch) {
+            has_emoji = true;
+        }
+        if ch == '\u{200D}' {
+            has_zwj = true;
+        }
+        if (0x1F1E6..=0x1F1FF).contains(&c) {
+            flags += 1;
+        }
+        if ch == '\u{20E3}' || matches!(c, 0x1F3FB..=0x1F3FF | 0xFE0F | 0xE0020..=0xE007F) {
+            has_mod_or_keycap = true;
+        }
+    }
+    count > 1
+        && (flags >= 2
+            || has_zwj
+            || (has_emoji && has_mod_or_keycap)
+            || grapheme.contains('\u{20E3}'))
+}
+
 /// The discovered system faces, ordered from most specific to broadest.
 #[derive(Debug, Default)]
 pub struct SystemFallback {
@@ -412,7 +445,8 @@ impl SystemFallback {
             let data = if big {
                 #[cfg(unix)]
                 {
-                    MappedFile::open(&path, 512 * 1024 * 1024).map(|m| FontSource::Mapped(Arc::new(m)))
+                    MappedFile::open(&path, 512 * 1024 * 1024)
+                        .map(|m| FontSource::Mapped(Arc::new(m)))
                 }
                 #[cfg(not(unix))]
                 {
@@ -476,10 +510,7 @@ impl SystemFallback {
 
     /// First face that covers `ch`.
     pub fn face_for_char(&self, ch: char) -> Option<(usize, &FallbackFace)> {
-        self.faces
-            .iter()
-            .enumerate()
-            .find(|(_, f)| f.covers(ch))
+        self.faces.iter().enumerate().find(|(_, f)| f.covers(ch))
     }
 
     /// First colour-bitmap face that covers `ch` (emoji, flags, pictographs).
@@ -488,6 +519,30 @@ impl SystemFallback {
             .iter()
             .enumerate()
             .find(|(_, f)| f.is_color() && f.covers(ch))
+    }
+
+    /// First colour-bitmap face suitable for shaping an emoji ligature cluster.
+    pub fn color_face_for_cluster(&self, grapheme: &str) -> Option<(usize, &FallbackFace)> {
+        let bases: Vec<char> = grapheme
+            .chars()
+            .filter(|ch| {
+                !matches!(*ch, '\u{200D}' | '\u{FE0E}' | '\u{FE0F}' | '\u{20E3}')
+                    && !(0xE0020..=0xE007F).contains(&(*ch as u32))
+            })
+            .collect();
+        if bases.is_empty() {
+            return self.faces.iter().enumerate().find(|(_, f)| f.is_color());
+        }
+        self.faces
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.is_color() && bases.iter().all(|c| f.covers(*c)))
+            .or_else(|| {
+                self.faces
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.is_color() && bases.iter().any(|c| f.covers(*c)))
+            })
     }
 
     /// First face that covers every scalar in `text`.
@@ -499,9 +554,10 @@ impl SystemFallback {
         if scalars.is_empty() {
             return self.faces.first().map(|f| (0, f));
         }
-        self.faces.iter().enumerate().find(|(_, f)| {
-            scalars.iter().all(|c| f.covers(*c))
-        })
+        self.faces
+            .iter()
+            .enumerate()
+            .find(|(_, f)| scalars.iter().all(|c| f.covers(*c)))
     }
 }
 
@@ -705,7 +761,8 @@ fn edt_1d(f: &mut [f32]) {
     for q in 1..n {
         loop {
             let p = v[k];
-            let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32)) / (2.0 * q as f32 - 2.0 * p as f32);
+            let s = ((f[q] + (q * q) as f32) - (f[p] + (p * p) as f32))
+                / (2.0 * q as f32 - 2.0 * p as f32);
             if s <= z[k] && k > 0 {
                 k -= 1;
             } else {
@@ -718,13 +775,13 @@ fn edt_1d(f: &mut [f32]) {
         }
     }
     k = 0;
-    for q in 0..n {
+    for (q, out) in d.iter_mut().enumerate().take(n) {
         while z[k + 1] < q as f32 {
             k += 1;
         }
         let p = v[k];
         let dq = q as f32 - p as f32;
-        d[q] = dq * dq + f[p];
+        *out = dq * dq + f[p];
     }
     f.copy_from_slice(&d);
 }
@@ -805,7 +862,10 @@ mod tests {
         );
         assert!(color.width <= EMOJI_RASTER_PX && color.height <= EMOJI_RASTER_PX);
         assert!((color.advance_em - 1.0).abs() < 0.51);
-        assert!(color.rgba.chunks_exact(4).any(|px| px[3] > 0), "expected emoji ink");
+        assert!(
+            color.rgba.chunks_exact(4).any(|px| px[3] > 0),
+            "expected emoji ink"
+        );
         for px in color.rgba.chunks_exact(4) {
             assert!(
                 px[0] <= px[3] && px[1] <= px[3] && px[2] <= px[3],

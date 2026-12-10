@@ -49,7 +49,7 @@ impl ExportFormat {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ExportNode {
     pub key: String,
@@ -70,22 +70,6 @@ pub struct ExportNode {
     /// applies it, but the build can warn that a source-aware export is needed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unstable: bool,
-}
-
-impl Default for ExportNode {
-    fn default() -> Self {
-        Self {
-            key: String::new(),
-            id: String::new(),
-            dx: None,
-            dy: None,
-            width: None,
-            height: None,
-            hidden: None,
-            fx: None,
-            unstable: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -360,8 +344,8 @@ fn apply_order(parent: &mut Node, wanted: &[String]) {
             slots.push(slot);
         }
     }
-    for slot in 0..n {
-        if !used[slot] {
+    for (slot, was_used) in used.iter().enumerate() {
+        if !was_used {
             slots.push(slot);
         }
     }
@@ -580,7 +564,6 @@ fn export_node(design_key: &str, entry: &KeyEntry, over: &NodeOverride) -> Expor
         hidden: over.hidden.filter(|hidden| *hidden),
         fx: over.fx.clone(),
         unstable: entry.id.starts_with("_u") || entry.fallback,
-        ..ExportNode::default()
     }
 }
 

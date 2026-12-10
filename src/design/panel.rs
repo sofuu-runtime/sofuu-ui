@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::compiler::UiEngine;
 use crate::draw::DrawList;
-use crate::hit_test::{InputEvent, UIEvent, MOD_SHIFT};
+use crate::hit_test::{InputEvent, UIEvent};
 use crate::ir::{Align, Axis, BoxStyle, Insets, Node, NodeKind, Scene, SizeSpec};
 use crate::layout::ComputedRect;
 use crate::theme::{Theme, ThemeMode};
@@ -128,8 +128,14 @@ impl DesignPanel {
             y,
             button: 0,
             modifiers,
+            pointer_id: 0,
         });
-        actions.extend(self.handle_input(InputEvent::PointerUp { x, y, button: 0 }));
+        actions.extend(self.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        }));
         actions
     }
 
@@ -194,9 +200,7 @@ fn action_for_id(id: &str) -> Option<String> {
                 return Some(format!("design:fx:{kind}"));
             }
             if let Some(frame) = rest.strip_prefix("frame:") {
-                let mut parts = frame.splitn(2, ':');
-                let field = parts.next()?;
-                let value = parts.next()?;
+                let (field, value) = frame.split_once(':')?;
                 value.parse::<f32>().ok()?;
                 return Some(format!("design:frame:{field}:{value}"));
             }
@@ -545,7 +549,7 @@ fn panel_root(state: &Value, theme: &Theme, viewport: [f32; 2]) -> Node {
     let _ = enabled; // the host hides the whole panel when Design is off
     let _ = prunable; // Prune is exposed through the driver/library status
     let _ = viewport;
-    let root = Node::new(
+    Node::new(
         "panel:root",
         NodeKind::Container {
             axis: Axis::Column,
@@ -568,8 +572,7 @@ fn panel_root(state: &Value, theme: &Theme, viewport: [f32; 2]) -> Node {
         right: 6.0,
         bottom: 6.0,
         left: 6.0,
-    });
-    root
+    })
 }
 
 fn frame_row(field: &str, value: Option<f64>, writable: bool, theme: &Theme) -> Node {
@@ -710,6 +713,7 @@ fn truncate(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hit_test::MOD_SHIFT;
     use serde_json::json;
 
     fn state() -> Value {
@@ -819,8 +823,14 @@ mod tests {
             y,
             button: 0,
             modifiers: 0,
+            pointer_id: 0,
         });
-        let actions = panel.handle_input(InputEvent::PointerUp { x, y, button: 0 });
+        let actions = panel.handle_input(InputEvent::PointerUp {
+            x,
+            y,
+            button: 0,
+            pointer_id: 0,
+        });
         assert_eq!(actions, vec!["design:save".to_string()]);
     }
 
@@ -875,6 +885,7 @@ mod tests {
             y: rect.y + 2.0,
             button: 0,
             modifiers: MOD_SHIFT,
+            pointer_id: 0,
         });
         assert!(panel.draw_list().cmds.is_empty() == false);
     }

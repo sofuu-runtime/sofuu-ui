@@ -71,10 +71,44 @@ struct ParticleInstance {
     uint _pad;
 };
 layout(std430, binding = 0) readonly buffer InstanceBlock { ParticleInstance instances[]; };
+#elif defined(SOFUU_PIPELINE_BACKDROP)
+// Mirrors `sofuu_ui::BackdropRegion` (64 B). `params` must be declared before
+// `tint_rim`: std430 aligns a `vec4` to 16 bytes, so putting it after the
+// `uvec2` pads the struct to 80 B and every field past the tint reads the
+// wrong bytes. The Rust struct's natural C layout is 64 B.
+struct BackdropInstance {
+    vec4 rect;
+    vec4 radii;
+    vec4 params;
+    uvec2 tint_rim;
+    uint clip_id;
+    uint _pad;
+};
+layout(std430, binding = 0) readonly buffer InstanceBlock { BackdropInstance instances[]; };
+#elif defined(SOFUU_PIPELINE_BLUR)
+// The Kawase pass is attribute-less (a fullscreen strip from gl_VertexIndex),
+// but the shared descriptor layout still binds a storage buffer at slot 0.
+struct BlurDummy {
+    vec4 value;
+};
+layout(std430, binding = 0) readonly buffer InstanceBlock { BlurDummy instances[]; };
 #else
 #error "Define one SOFUU_PIPELINE_* macro"
 #endif
 
+#if defined(SOFUU_PIPELINE_BACKDROP) || defined(SOFUU_PIPELINE_BLUR)
+// Post-processing pipelines need texel size + Kawase offset instead of the
+// per-frame atlas metadata. Same 32-byte block so one layout/push range serves
+// both and the SPIR-V stays 1:1 with the Rust `PostPush` struct.
+layout(push_constant) uniform PostPush {
+    vec2 viewport_size;
+    vec2 texel;
+    float scale_factor;
+    float blur_offset;
+    uint clip_count;
+    uint first_instance;
+} u;
+#else
 layout(push_constant) uniform Push {
     vec2 viewport_size;
     vec2 atlas_size;
@@ -83,12 +117,20 @@ layout(push_constant) uniform Push {
     uint clip_count;
     uint base_instance;
 } u;
+#endif
 
 layout(std430, binding = 1) readonly buffer ClipsBlock { vec4 clips[]; };
 
 #ifdef SOFUU_PIPELINE_GLYPH
 layout(binding = 2) uniform sampler2D atlas;
 layout(binding = 3) uniform sampler2DArray emoji_atlas;
+#endif
+#ifdef SOFUU_PIPELINE_BACKDROP
+// Half-resolution Kawase result, sampled at the frosted pane's SDF footprint.
+layout(binding = 2) uniform sampler2D u_blur_tex;
+#endif
+#ifdef SOFUU_PIPELINE_BLUR
+layout(binding = 2) uniform sampler2D u_blur_src;
 #endif
 
 const vec2 kCorners[4] = vec2[](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0));
@@ -296,11 +338,46 @@ void main() {
     v_shape = p.shape_clip & 0xfu;
     v_clip_id = p.shape_clip >> 4u;
 }
+#elif defined(SOFUU_PIPELINE_BACKDROP)
+layout(location = 0) out vec2 v_logical_pos;
+layout(location = 1) out vec4 v_rect;
+layout(location = 2) out vec4 v_radii;
+layout(location = 3) out vec4 v_tint;
+layout(location = 4) out vec4 v_rim;
+layout(location = 5) out vec4 v_params;
+layout(location = 6) flat out uint v_clip_id;
+
+void main() {
+    BackdropInstance b = instances[u.first_instance + gl_InstanceIndex];
+    vec2 pos = b.rect.xy + kCorners[gl_VertexIndex] * b.rect.zw;
+    gl_Position = vec4(to_ndc(pos, u.viewport_size), 0.0, 1.0);
+    v_logical_pos = pos;
+    v_rect = b.rect;
+    v_radii = b.radii;
+    v_tint = unpack_rgba8(b.tint_rim.x);
+    v_rim = unpack_rgba8(b.tint_rim.y);
+    v_params = b.params;
+    v_clip_id = b.clip_id;
+}
+#elif defined(SOFUU_PIPELINE_BLUR)
+layout(location = 0) out vec2 v_uv;
+
+void main() {
+    // Attribute-less fullscreen strip. Vulkan NDC is +Y down, so corner
+    // (0,0) maps to the top-left texel (0,0) exactly like the GLSL 330 pass.
+    vec2 corner = kCorners[gl_VertexIndex];
+    v_uv = corner;
+    gl_Position = vec4(corner.x * 2.0 - 1.0, corner.y * 2.0 - 1.0, 0.0, 1.0);
+}
 #endif
 
 #else  // fragment
 
+// The Kawase pass owns location 0 for its fullscreen UV; every other pipeline
+// receives the logical position from its vertex stage at the same location.
+#ifndef SOFUU_PIPELINE_BLUR
 layout(location = 0) in vec2 v_logical_pos;
+#endif
 layout(location = 0) out vec4 o_color;
 
 #ifdef SOFUU_PIPELINE_QUAD
@@ -612,6 +689,55 @@ void main() {
     float a = clamp(cov, 0.0, 1.0) * v_color.a;
     if (a <= 0.002) discard;
     o_color = vec4(v_color.rgb * a, a);
+}
+#elif defined(SOFUU_PIPELINE_BACKDROP)
+layout(location = 1) in vec4 v_rect;
+layout(location = 2) in vec4 v_radii;
+layout(location = 3) in vec4 v_tint;
+layout(location = 4) in vec4 v_rim;
+layout(location = 5) in vec4 v_params;
+layout(location = 6) flat in uint v_clip_id;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+void main() {
+    if (clip_discard(v_logical_pos, v_clip_id)) discard;
+    vec2 half_size = v_rect.zw * 0.5;
+    vec2 center = v_rect.xy + half_size;
+    float dist = sd_rounded_box(v_logical_pos - center, half_size, v_radii);
+    float aa = 0.5 / max(u.scale_factor, 1.0);
+    float cov = 1.0 - smoothstep(-aa, aa, dist);
+    if (cov <= 0.001) discard;
+
+    vec2 uv = v_logical_pos / max(u.viewport_size, vec2(1.0));
+    vec4 blur = texture(u_blur_tex, uv);
+    vec3 rgb = v_tint.rgb * v_tint.a + blur.rgb * (1.0 - v_tint.a);
+    float alpha = v_tint.a + blur.a * (1.0 - v_tint.a);
+    rgb += (hash21(floor(v_logical_pos * 1.5)) - 0.5) * v_params.z;
+
+    float rim_w = max(v_params.y, 1.0);
+    float rim_mask = 1.0 - smoothstep(0.0, rim_w, abs(dist));
+    rgb = mix(rgb, v_rim.rgb, v_rim.a * rim_mask);
+
+    float a = cov * clamp(v_params.w, 0.0, 1.0);
+    a *= clamp(alpha + v_tint.a * 0.35, 0.0, 1.0);
+    if (a <= 0.001) discard;
+    o_color = vec4(rgb * a, a);
+}
+#elif defined(SOFUU_PIPELINE_BLUR)
+layout(location = 0) in vec2 v_uv;
+
+void main() {
+    vec2 o = u.texel * max(u.blur_offset, 0.5);
+    vec4 c = texture(u_blur_src, v_uv + vec2(-o.x, -o.y));
+    c += texture(u_blur_src, v_uv + vec2(o.x, -o.y));
+    c += texture(u_blur_src, v_uv + vec2(-o.x, o.y));
+    c += texture(u_blur_src, v_uv + vec2(o.x, o.y));
+    o_color = c * 0.25;
 }
 #endif
 

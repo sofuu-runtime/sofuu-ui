@@ -521,8 +521,7 @@ impl LayoutMap {
                     / cols as f32)
                     .max(0.0);
                 let mut total_h = 0.0f32;
-                let mut row_idx = 0usize;
-                for row in visible.chunks(cols) {
+                for (row_idx, row) in visible.chunks(cols).enumerate() {
                     if row_idx > 0 {
                         total_h += *gap;
                     }
@@ -531,7 +530,6 @@ impl LayoutMap {
                         row_h = row_h.max(self.measure_intrinsic(c, col_w, atlas).1);
                     }
                     total_h += row_h;
-                    row_idx += 1;
                 }
                 (inner_avail_w, total_h)
             }
@@ -653,6 +651,7 @@ impl LayoutMap {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place_node(
         &mut self,
         node: &Node,
@@ -671,6 +670,7 @@ impl LayoutMap {
         self.place_depth -= 1;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn place_node_inner(
         &mut self,
         node: &Node,
@@ -1507,5 +1507,4 @@ mod tests {
             assert!(rect.w.is_finite() && rect.h.is_finite());
         }
     }
-
 }

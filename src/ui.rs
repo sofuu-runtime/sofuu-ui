@@ -86,6 +86,7 @@ impl AppBuilder {
     }
 
     /// Add a component (`stat`, `plot`, `row`, `col`, `button`, etc.).
+    #[allow(clippy::should_implement_trait)]
     pub fn add(mut self, node: impl Into<Node>) -> Self {
         self.children.push(node.into());
         self
@@ -142,9 +143,9 @@ impl AppBuilder {
             );
 
         for mut c in self.children {
-            if matches!(c.kind, NodeKind::Plot(_)) && c.height == SizeSpec::Auto {
-                c.height = SizeSpec::Fill(1.0);
-            } else if solo_content_child && c.height == SizeSpec::Auto {
+            if (matches!(c.kind, NodeKind::Plot(_)) || solo_content_child)
+                && c.height == SizeSpec::Auto
+            {
                 c.height = SizeSpec::Fill(1.0);
             }
             root_items.push(c);
@@ -318,6 +319,7 @@ impl ContainerBuilder {
         self
     }
 
+    #[allow(clippy::should_implement_trait)]
     pub fn add(mut self, child: impl Into<Node>) -> Self {
         self.children.push(child.into());
         self

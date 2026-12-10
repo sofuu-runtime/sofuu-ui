@@ -19,6 +19,26 @@ opt-level = 1
 name = "sofuu_ui"
 path = "src/lib.rs"
 
+[features]
+# Release tiers for the catalog. These are family-level staging umbrellas, not
+# per-component switches: a component is never gated on its own flag.
+#
+# kit-r1 is the lean default and covers exactly the 72 components + 28 effects
+# registered in src/kit/registry.rs. Later tiers are additive so a host opts
+# into a larger surface and mobile/edge builds strip what they do not use:
+#
+#   kit-r2-ai-desktop  focus scopes, virtual grid, rich input, trees,
+#                      resizable panes, command workflows
+#   kit-r3-viz-media   visualization, media scrubbers, image editing, audio
+#   kit-r4-full        the complete 483-component catalog
+#   fx-extended        effects beyond the Release 1 set (full 189 catalog)
+default = ["kit-r1"]
+kit-r1 = []
+kit-r2-ai-desktop = ["kit-r1"]
+kit-r3-viz-media = ["kit-r2-ai-desktop"]
+kit-r4-full = ["kit-r3-viz-media"]
+fx-extended = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", default-features = false, features = ["std"] }

@@ -264,7 +264,7 @@ pub fn emit_code(
     let start_idx = ((scroll_y / line_h).floor() as usize).min(lines.len());
     let end_idx = (((scroll_y + body_h) / line_h).ceil() as usize + 1).min(lines.len());
 
-    for idx in start_idx..end_idx {
+    for (idx, _) in lines.iter().enumerate().take(end_idx).skip(start_idx) {
         let line_no = idx + 1;
         let ly = cur_y + 6.0 + idx as f32 * line_h - scroll_y;
 

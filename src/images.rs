@@ -33,6 +33,22 @@ pub const ICON_TEX_ID: u32 = 0;
 /// First texture slot used by decoded image pages.
 pub const FIRST_IMAGE_TEX_ID: u32 = 1;
 
+/// Budget for a new atlas: `SOFUU_IMAGE_ATLAS_MB` when a coordinator has
+/// published the `BudgetGovernor` tier, else [`DEFAULT_MAX_VRAM_MB`].
+///
+/// The UI crate deliberately does not depend on `sofuu-core`; the env value is
+/// the boundary. A missing or malformed value keeps the old static budget, and
+/// `ImageAtlas::with_page_size` still floors the result at one page.
+pub fn configured_max_vram_mb() -> u32 {
+    configured_max_vram_mb_from(std::env::var("SOFUU_IMAGE_ATLAS_MB").ok().as_deref())
+}
+
+fn configured_max_vram_mb_from(raw: Option<&str>) -> u32 {
+    raw.and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|mb| *mb >= 1)
+        .unwrap_or(DEFAULT_MAX_VRAM_MB)
+}
+
 /// Stable FNV-1a cache key for an image source string (`https://…`, `asset:…`, …).
 #[inline]
 pub fn key_for(src: &str) -> u64 {
@@ -597,7 +613,7 @@ impl fmt::Debug for ImageAtlas {
 
 impl Default for ImageAtlas {
     fn default() -> Self {
-        Self::new(DEFAULT_MAX_VRAM_MB)
+        Self::new(configured_max_vram_mb())
     }
 }
 
@@ -1075,5 +1091,17 @@ mod tests {
         let rx = decode_async(bytes);
         let img = rx.recv().unwrap().unwrap();
         assert_eq!(img.rgba, vec![9, 8, 7, 255]);
+    }
+
+    #[test]
+    fn image_atlas_budget_reads_the_published_tier_or_defaults() {
+        assert_eq!(configured_max_vram_mb_from(Some("16")), 16);
+        assert_eq!(configured_max_vram_mb_from(Some("64")), 64);
+        assert_eq!(configured_max_vram_mb_from(Some("0")), DEFAULT_MAX_VRAM_MB);
+        assert_eq!(
+            configured_max_vram_mb_from(Some("not-a-number")),
+            DEFAULT_MAX_VRAM_MB
+        );
+        assert_eq!(configured_max_vram_mb_from(None), DEFAULT_MAX_VRAM_MB);
     }
 }

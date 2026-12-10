@@ -106,6 +106,7 @@ impl NodeOverride {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum InstanceSource {
     Kit {
         widget: String,

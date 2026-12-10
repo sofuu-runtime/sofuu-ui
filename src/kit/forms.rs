@@ -28,6 +28,7 @@ fn keyboard(name: Option<&str>) -> KeyboardHint {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn input_node(
     id: String,
     value: &str,
@@ -419,7 +420,7 @@ pub fn slider_row(p: &Props, t: &Tokens) -> KitResult<KitOutput> {
     head.push(crate::kit::compose::spacer(nid(&id, "sp")));
     head.push(crate::kit::compose::mono(
         nid(&id, "v"),
-        &format!("{value:.0}"),
+        format!("{value:.0}"),
         t.caption,
         t.text_3,
         false,

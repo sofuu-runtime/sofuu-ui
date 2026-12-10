@@ -76,6 +76,8 @@ impl Family {
 pub enum Gate {
     /// Release 1: neutral tokens, desktop + phone, 10-state interaction matrix.
     R1,
+    /// `kit-r2-ai-desktop`: enabled only by that feature.
+    R2,
 }
 
 /// One shipped component (`sofuu.uiKit.<Name>`).
@@ -126,6 +128,18 @@ macro_rules! component {
             signature: $signature,
             brief: $brief,
             gate: Gate::R1,
+        }
+    };
+}
+
+macro_rules! component_r2 {
+    ($name:literal, $family:ident, $signature:literal, $brief:literal) => {
+        ComponentMeta {
+            name: $name,
+            family: Family::$family,
+            signature: $signature,
+            brief: $brief,
+            gate: Gate::R2,
         }
     };
 }
@@ -584,6 +598,840 @@ pub const COMPONENTS: &[ComponentMeta] = &[
         "2px ink cap, glyph, mono name, kind stamp, actions",
         "The cap marks a produced object, not a message."
     ),
+    // ── kit-r2-ai-desktop ────────────────────────────────────────────────
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "tag_input",
+        Forms,
+        "removable chips share one plate with the entry",
+        "The chip row is the value; the field is only the next token."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "color_picker",
+        Forms,
+        "the ring, never the fill, marks the chosen color",
+        "Swatches keep the user's color; selection is a 2px ink ring around it."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "time_picker",
+        Forms,
+        "mono clock where every segment is its own stepper",
+        "The colon is the only static glyph; each segment is a 44px target."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "date_picker",
+        Forms,
+        "month grid whose selection is an ink plate, not a fill",
+        "Today earns a ring, the chosen day earns the plate; they never compete."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "autocomplete",
+        Forms,
+        "typed text narrows the list under it, never reorders it",
+        "The field is the filter; rows keep their source index."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "combobox",
+        Forms,
+        "the chevron, not the field, owns the open state",
+        "One control, two surfaces: the field types, the list chooses."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "inline_edit",
+        Forms,
+        "the value becomes its own editor in place",
+        "The host owns the mode, so a click is never ambiguous."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "fieldset",
+        Forms,
+        "legend, rule and body as one structural group",
+        "No state and no handles: grouping is the whole job."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "masked_input",
+        Forms,
+        "the secret is redacted before it reaches the tree",
+        "Hidden shows a mask; only the host can ask for the value."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "form",
+        Forms,
+        "one plate submits while the errors stay in the flow",
+        "The action row is the only place a form commits or dismisses."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "transfer",
+        Forms,
+        "items cross the seam, never reorder inside a pane",
+        "Two independent lists, one flat handle sequence, one moving control."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "cascader",
+        Forms,
+        "the path is the value; each column narrows the next",
+        "Selection is a chain: a later column exists because an earlier one did."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "stepper_field",
+        Forms,
+        "the number snaps to its step before anyone sees it",
+        "Two plates and a track: the value is always a legal step."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "filter_group",
+        Forms,
+        "the count lives inside the chip it filters",
+        "Selected chips invert; the header only summarizes."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "currency_field",
+        Forms,
+        "the symbol is part of the value, not a badge",
+        "Minor units are rounded before the text exists, never after."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "phone_field",
+        Forms,
+        "the dial code is a control, the number is regrouped",
+        "Digits only: the country plate is separate from the national number."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "url_field",
+        Forms,
+        "the scheme is a plate, the rest is the field",
+        "A missing scheme is shown, not invented into the value."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "date_range_picker",
+        Forms,
+        "two endpoints and the band between are one object",
+        "Reversed ranges are ordered before a single pixel is placed."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "autosave_field",
+        Forms,
+        "the input carries its own save state",
+        "One LED answers \"is it saved?\" without leaving the field."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "multi_select",
+        Forms,
+        "the trigger summarizes, the list decides",
+        "Selected values collapse to chips so the field never grows without bound."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "icon_picker",
+        Forms,
+        "the plate carries the selection, not the glyph",
+        "Filtering hides cells but never renumbers the handle behind them."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "split_button",
+        Forms,
+        "the seam is the surface showing through, not a divider",
+        "Two presses, one plate: the action and its menu never share a target."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "fab",
+        Forms,
+        "one plate, one action, no menu until it is a speed dial",
+        "The circle is the commitment; the extended pill names it."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "tri_state_checkbox",
+        Forms,
+        "three states drawn, none of them a faded check",
+        "Indeterminate is a minus on the same ink plate, not an opacity trick."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "link",
+        Forms,
+        "the glyph says whether the destination leaves the app",
+        "Underline is a separate rule so it can be turned off without losing the target."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "copy_button",
+        Forms,
+        "the affordance confirms itself in place",
+        "One boolean swaps glyph, label and border to the success tone."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "skeleton_group",
+        Feedback,
+        "one placeholder shape per row, all shimmering",
+        "Structure previews the real layout; nothing in it is interactive."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "popconfirm",
+        Overlays,
+        "the question has exactly two exits",
+        "Confirm or dismiss; there is no third way out of the plate."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "inline_message",
+        Feedback,
+        "errors are announced where they happened",
+        "One row, one tone: never a toast for a field-level failure."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "rating_input",
+        Forms,
+        "each star is its own target, not one slider in disguise",
+        "Filled stars use the ink tone; the row never reflows as the value changes."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "file_list",
+        Display,
+        "one row per file, size in mono, removal in the row",
+        "The trailing rule belongs to the gap, never to the last row."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "center",
+        Layout,
+        "both axes centered; `full` opts into the viewport",
+        "Auto height wraps the content, so centering never invents space."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "cover",
+        Layout,
+        "fills the parent but never drops below its floor",
+        "min_height is a floor, not a target: the parent still wins when larger."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "log_viewer",
+        Display,
+        "the level is a glyph; the tail is what survives",
+        "max keeps the newest lines, because a log without its tail is useless."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "terminal",
+        Display,
+        "the prompt gutter marks commands, not output",
+        "Output is quieter than the command that produced it."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "json_viewer",
+        Display,
+        "structure is indentation, not brackets alone",
+        "Depth is capped by summary, rows by a +N line; the document is never reflowed."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "comment",
+        Display,
+        "replies hang from a rail, not from a card",
+        "Author and time share one header; reactions are chips under the body."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "markdown_view",
+        Display,
+        "Markdown is structure, never HTML",
+        "Headings, lists, quotes, fences and rules map to nodes; nothing is interpreted."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "suggestion_chips",
+        Assistant,
+        "each chip is one follow-up, one target",
+        "The row wraps before it scrolls; a suggestion is never half visible."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "citation_inspector",
+        Assistant,
+        "a source is opened or dismissed from its own plate",
+        "The bracket index is the only link back to the transcript."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "agent_trace",
+        Assistant,
+        "the LED carries the status, never the title",
+        "A trace is read top to bottom; max keeps the head, not the tail."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "budget_meter",
+        Assistant,
+        "the limit stays visible even when the bar is full",
+        "The bar clamps; the numbers never do."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "model_picker",
+        Assistant,
+        "one model at a time, its context in mono",
+        "The radio fills only for the chosen row; provider and size stay metadata."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "token_usage",
+        Assistant,
+        "counts and window share one line",
+        "The bar is the fraction; the stamps are the truth."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "approval_card",
+        Assistant,
+        "a risky action has exactly two exits",
+        "Approve is the plate, reject is text: the safe path is never the loud one."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "prompt_library",
+        Assistant,
+        "the count is post-filter, the handle is pre-filter",
+        "Search narrows rows; a row's index still addresses the original list."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "key_value_editor",
+        Forms,
+        "each pair is two fields and one removal",
+        "Keys are mono-free text; values keep the mono face they will be read in."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "copy_field",
+        Forms,
+        "the value and its copy affordance are one row",
+        "Read-only by construction: the field never edits, it only hands off."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "coachmark",
+        Overlays,
+        "a tour step has exactly two ways out",
+        "The dot row is the progress; the counter is the same fact in mono."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "notification_center",
+        Feedback,
+        "unread is a dot and a weight, never a colour alone",
+        "Read rows stay, muted, so the list never jumps under the finger."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "settings_list",
+        Navigation,
+        "one row, one destination, one trailing control",
+        "The trailing slot is exactly one of chevron, switch or value."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "profile_card",
+        Display,
+        "identity first, then the numbers that describe it",
+        "Initials are derived, never required; the primary action is the only plate."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "offline_banner",
+        Feedback,
+        "the bar names the loss and offers one way back",
+        "Queued changes are counted, never silently dropped."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "sync_status",
+        Feedback,
+        "one LED answers whether the data is safe to leave",
+        "Syncing has no action; every settled state can re-sync."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "page_header",
+        Layout,
+        "one masthead: path, title, sentence, actions",
+        "The overline is the only place the path appears."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "data_grid_toolbar",
+        Display,
+        "search, filters and view controls sit in one band",
+        "Filters are chips with state; sort, columns and density are icons."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "wizard",
+        Navigation,
+        "one step visible, the rest counted",
+        "Back is absent on the first step; Next becomes Finish on the last."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "table_of_contents",
+        Navigation,
+        "levels indent, the active row carries the rail",
+        "Every row is a jump target; the numbering is mono because it is data."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "help_panel",
+        Overlays,
+        "keys are caps, labels are text",
+        "The keycap is the only boxed element; rows stay quiet."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "error_boundary",
+        Feedback,
+        "the plate shows the evidence, not just the apology",
+        "Code, message and a capped trace, with retry as the only plate."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "segmented_field",
+        Forms,
+        "the selection is a value, not a view",
+        "One plate slides worth of contrast: the chosen segment is surface-0 on surface-1."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "empty_search",
+        Feedback,
+        "the field and the nothing-it-found share one block",
+        "Suggestions are chips only when there is no result to show."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "column_picker",
+        Display,
+        "visibility is a checkbox, order is a grip",
+        "Hidden columns stay listed and muted, so re-showing is one press."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "chat_thread",
+        Assistant,
+        "a transcript is a ledger of rows, never bubbles",
+        "Message ids are namespaced by position, so repeated inner ids cannot collide."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "approval_queue",
+        Assistant,
+        "every card keeps its own exit ids",
+        "The queue counts what is waiting; namespacing makes each answer traceable."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "diff_stat",
+        Display,
+        "the size of a change before you read it",
+        "Additions and deletions share one bar, so imbalance is visible."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "chat_controls",
+        Assistant,
+        "one row answers, retries or stops the reply",
+        "Each control keeps a stable id so a chosen state is never positional."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "table_footer",
+        Display,
+        "the range is mono; the arrows exist only when the page does",
+        "Page clamps to the data, so a stale page number can never point past the end."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "code_header",
+        Display,
+        "the bar names the block before you read it",
+        "Language is a stamp, not a picker; copy is the only action by default."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "action_sheet",
+        Overlays,
+        "the bottom menu always offers a way out",
+        "Cancel is structural, not an action the caller can forget."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "metric_tile",
+        Display,
+        "one number owns the tile",
+        "Delta is signed and toned; the bar is 3px and never competes."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "emoji_picker",
+        Forms,
+        "the plate marks the glyph, the filter never renumbers it",
+        "Grid cells are square and sized by one number."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "font_size_picker",
+        Forms,
+        "the sample is the size it selects",
+        "Each cell shows A at its own size with the number in mono."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "country_picker",
+        Forms,
+        "the dial code is the sort key, the name is the label",
+        "Matching accepts code, name or dial so a user can type any of them."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "timezone_picker",
+        Forms,
+        "the offset leads, the city follows",
+        "Offsets stay mono and signed so zones line up as a column."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "avatar_picker",
+        Forms,
+        "the plate is the person; the ring is the choice",
+        "Initials are derived, never required, so every name is pickable."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "file_picker",
+        Forms,
+        "the location line is the context for every row",
+        "Folders point right; files only carry their size."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "focus_ring",
+        Forms,
+        "focus is drawn around the child, never by it",
+        "Keyboard-only by default: the rail appears when the keyboard arrived."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "skip_link",
+        Navigation,
+        "the first tab stop is invisible until it is needed",
+        "Collapsed it is quiet text; focused it becomes the ink plate."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "code_block",
+        Display,
+        "the header and the gutter frame the same text",
+        "Line numbers are a gutter column, never part of the code string."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "breadcrumb_overflow",
+        Navigation,
+        "the middle collapses, the ends stay",
+        "The ellipsis is a target for the first hidden item, not a decoration."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "input_chip",
+        Forms,
+        "the value and its removal share one pill",
+        "Pressed inverts the pill; the close is a separate target inside it."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "toggle_button",
+        Forms,
+        "pressed is an inversion, not a colour",
+        "Icon-only and labelled forms share one plate."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "nav_rail",
+        Navigation,
+        "the rail is the app's spine, not a tab bar",
+        "One active row carries the ink rail; badges are mono stamps."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "tab_strip",
+        Navigation,
+        "the underline is the only active marker",
+        "Counts are mono and live inside the tab, not beside it."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "meta_strip",
+        Display,
+        "metadata is a single mono line, never a paragraph",
+        "The separator is data too: it is configurable, not assumed."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "avatar_label",
+        Display,
+        "person, handle and presence share one row",
+        "Initials are derived; the LED is the only colour."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "kanban_card",
+        Display,
+        "one work item, its stamps on one line",
+        "Title wraps; tags and metadata never do."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "kanban_column",
+        Display,
+        "a lane is a title, a count and its cards",
+        "Card ids are namespaced by position inside the column."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "heatmap_row",
+        Display,
+        "intensity is alpha on one tone",
+        "The scale comes from the data's maximum, never a fixed cap."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "progress_segments",
+        Display,
+        "shares of one total, each on its own line",
+        "Bars are proportions; the mono stamps are the raw values."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "diff_line",
+        Display,
+        "one line of a diff, both gutters, one sign column",
+        "The tint is the tone at low alpha; the sign column never shifts."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "signal_bars",
+        Display,
+        "strength is height and fill, not a number",
+        "Five bars, rising heights; the label is optional."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "sparkline",
+        Display,
+        "the smallest honest chart",
+        "Grid, legend and crosshair are off; one shape is the whole story."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "gauge",
+        Display,
+        "one fraction, a ring and the number it stands for",
+        "The ring is the engine's circular progress; the label is mono."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "bar_row",
+        Display,
+        "bars are the only mark",
+        "No grid, no legend, no crosshair: the histogram is the whole chart."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "legend_row",
+        Display,
+        "the key sits beside what it explains",
+        "A dashed series gets a rule; a solid one gets a dot."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "sheet_header",
+        Overlays,
+        "a sheet names itself and offers the way out",
+        "The grabber is three hairlines; the close is the only control."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "dialog_footer",
+        Overlays,
+        "actions align right in reading order",
+        "Primary is plated, danger is oxide, disabled is silent."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "prompt_editor",
+        Assistant,
+        "template text and insertable variables share one block",
+        "The counter is mono and turns danger past the limit."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "context_badges",
+        Assistant,
+        "what produced this answer, in one strip",
+        "Absent fields render nothing; present ones are mono pills."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "tool_result",
+        Assistant,
+        "the return value sits next to how it went",
+        "Structured output is a JSON ledger; text stays mono lines."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "agent_plan",
+        Assistant,
+        "done is struck, active is dotted, blocked is red",
+        "The counter at the end is the plan's own summary, not the host's."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "mention_input",
+        Assistant,
+        "the @ opens a list that keeps its source order",
+        "Rows are indexed by the mention list, not by what survived the filter."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "chat_attachment",
+        Assistant,
+        "a file rides along with its own progress",
+        "The kind picks the glyph; the size is mono and right-aligned."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "sort_header",
+        Display,
+        "the caret exists only when the column is sorted",
+        "An unsorted column shows its type instead, so the width never jumps."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "bulk_action_bar",
+        Feedback,
+        "actions exist only while something is selected",
+        "Zero selected is a state, not an empty bar."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "checkbox_card",
+        Forms,
+        "the card is the checkbox",
+        "A 1.5px ink border is the only checked cue beyond the box itself."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "notice_bar",
+        Feedback,
+        "one tone, one message, its exits",
+        "The plate stays a surface; the border and LED carry the tone."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "run_header",
+        Assistant,
+        "one run, its status, its clock, its actions",
+        "The id is mono because it is a handle, not a title."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "agent_team",
+        Assistant,
+        "each member owns one LED and one word",
+        "Role is metadata; status is the only colour in the row."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "toggle_group",
+        Forms,
+        "independent toggles share one plate",
+        "Pressed is an inversion per segment; the host owns the set."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "tour_steps",
+        Overlays,
+        "the tour shows where it is, not only where it is going",
+        "Only the active step expands; the rest stay as numbered titles."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "command_item",
+        Overlays,
+        "one row of the palette: glyph, name, keys",
+        "The shortcut is keycaps, never a plain string."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "kbd_combo",
+        Typography,
+        "a shortcut is a row of caps",
+        "Each key is its own box; the action name follows in plain text."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "timeline_scrubber",
+        Display,
+        "the playhead is a number first, a thumb second",
+        "Marks darken once passed; ticks are mono and evenly spread."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "rule_builder",
+        Forms,
+        "conditions are rows, the joiner is one switch",
+        "Each row owns four handles: field, operator, value and removal."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "clip_badge",
+        Assistant,
+        "a quote with its source, never a bare footnote",
+        "The snippet truncates at a character boundary, not a byte."
+    ),
+    #[cfg(feature = "kit-r2-ai-desktop")]
+    component_r2!(
+        "eval_score",
+        Assistant,
+        "a score is a tone, not just a number",
+        "The bar carries the verdict; the percent carries the value."
+    ),
 ];
 
 pub const EFFECTS: &[EffectMeta] = &[
@@ -814,7 +1662,10 @@ pub fn to_json() -> serde_json::Value {
             "family": c.family.slug(),
             "signature": c.signature,
             "brief": c.brief,
-            "gate": "r1",
+            "gate": match c.gate {
+                Gate::R1 => "r1",
+                Gate::R2 => "r2",
+            },
         })).collect::<Vec<_>>(),
         "effects": EFFECTS.iter().map(|e| json!({
             "name": e.name,
@@ -847,9 +1698,22 @@ mod tests {
 
     #[test]
     fn release_one_is_exactly_one_hundred_items() {
-        assert_eq!(COMPONENTS.len(), 72, "components");
+        // Release 1 is the R1 slice: later tiers may extend the list, but the
+        // default surface stays 72 + 28.
+        let r2 = COMPONENTS.iter().filter(|c| c.gate == Gate::R2).count();
+        assert_eq!(COMPONENTS.len() - r2, 72, "components");
         assert_eq!(EFFECTS.len(), 28, "effects");
-        assert_eq!(COMPONENTS.len() + EFFECTS.len(), 100);
+        assert_eq!(COMPONENTS.len() - r2 + EFFECTS.len(), 100);
+    }
+
+    #[test]
+    fn r2_components_follow_the_feature() {
+        let has = component("tag_input").is_some();
+        assert_eq!(has, cfg!(feature = "kit-r2-ai-desktop"));
+        if let Some(meta) = component("tag_input") {
+            assert_eq!(meta.family, Family::Forms);
+            assert_eq!(meta.gate, Gate::R2);
+        }
     }
 
     #[test]
@@ -930,10 +1794,13 @@ mod tests {
     fn catalog_json_reports_the_same_totals() {
         let catalog = to_json();
         assert_eq!(catalog["schema"], "sofuu.ui.catalog/1");
-        assert_eq!(catalog["totals"]["components"], 72);
+        assert_eq!(catalog["totals"]["components"], COMPONENTS.len());
         assert_eq!(catalog["totals"]["effects"], 28);
-        assert_eq!(catalog["totals"]["items"], 100);
-        assert_eq!(catalog["components"].as_array().unwrap().len(), 72);
+        assert_eq!(catalog["totals"]["items"], COMPONENTS.len() + EFFECTS.len());
+        assert_eq!(
+            catalog["components"].as_array().unwrap().len(),
+            COMPONENTS.len()
+        );
         assert_eq!(catalog["effects"].as_array().unwrap().len(), 28);
     }
 }
